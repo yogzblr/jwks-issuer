@@ -1,0 +1,123 @@
+# 02-authorization-policies.yaml
+# Who may talk to whom. Phase 1: no mTLS between NGINX and the gateway; the gateway trusts
+# NGINX by source address only. Inside the mesh, mTLS is STRICT and identity is the service account.
+#
+# IMPORTANT: ipBlocks sees the real source address only if the gateway Service does not rewrite it.
+# Use externalTrafficPolicy: Local on the gateway NodePort Service (see 03-services-nodeports.yaml),
+# or keep Cluster and restrict the NodePort with a host firewall / NetworkPolicy instead.
+
+# ---- 1) Gateway: only NGINX, only POST, only the four paths, only when the LB said SUCCESS ----
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: piko-edge-from-nginx
+  namespace: istio-system
+spec:
+  selector:
+    matchLabels: { istio: ingressgateway }
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            ipBlocks: ["10.0.1.10/32", "10.0.1.11/32"]      # NGINX addresses
+      to:
+        - operation:
+            methods: ["POST"]
+            paths:
+              - /proxy/k8/v1/enroll
+              - /proxy/k8/v1/token
+              - /proxy/agent/v1/enroll
+              - /proxy/agent/v1/token
+      when:
+        - key: request.headers[x-client-verify]
+          values: ["SUCCESS"]
+        - key: request.headers[x-piko-cluster]
+          values: ["k8", "agent"]
+# With an ALLOW policy on the workload, everything not matched above is denied (403).
+
+# ---- 2) Issuer: strict mTLS inside the mesh ----------------------------------------------------
+---
+apiVersion: security.istio.io/v1
+kind: PeerAuthentication
+metadata:
+  name: default
+  namespace: piko-issuer
+spec:
+  mtls: { mode: STRICT }
+
+# ---- 3) Issuer ports, one rule per caller ------------------------------------------------------
+# 8080 edge     : only the ingress gateway, POST /v1/token and /v1/enroll
+# 8081 jwks     : only the Piko servers, GET the JWKS path
+# 8443 service  : enrollment services (create/revoke one-time tokens) and admin callers, separate principals
+# 9090 ops      : Prometheus (only if it is in the mesh; otherwise use the NetworkPolicy in the chart)
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: piko-issuer-edge
+  namespace: piko-issuer
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: piko-issuer }
+  action: ALLOW
+  rules:
+    - from:
+        - source:
+            principals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
+      to:
+        - operation:
+            ports: ["8080"]
+            methods: ["POST"]
+            paths: ["/v1/token", "/v1/enroll"]
+    - from:
+        - source:
+            principals:
+              - "cluster.local/ns/piko-k8/sa/piko"          # Piko pods (cluster k8)
+              - "cluster.local/ns/piko-agent/sa/piko"       # Piko pods (cluster agent)
+      to:
+        - operation:
+            ports: ["8081"]
+            methods: ["GET"]
+            paths: ["/.well-known/jwks.json"]
+    - from:
+        - source:
+            principals: ["cluster.local/ns/enrollment/sa/enrollment-service"]   # internal enrollment services
+      to:
+        - operation:
+            ports: ["8443"]
+            paths: ["/internal/v1/enrollment-tokens", "/internal/v1/enrollment-tokens/*"]
+    - from:
+        - source:
+            principals: ["cluster.local/ns/ops/sa/piko-admin"]                  # admin tooling, if any
+      to:
+        - operation:
+            ports: ["8443"]
+            paths: ["/internal/v1/*"]
+    - from:
+        - source:
+            principals: ["cluster.local/ns/monitoring/sa/prometheus"]
+      to:
+        - operation:
+            ports: ["9090"]
+            methods: ["GET"]
+            paths: ["/metrics", "/healthz", "/readyz"]
+# Kubelet probes bypass sidecar policy when probe rewriting is on (Istio default); keep it on.
+
+# ---- 4) Defense in depth: a deny for everything on the edge port that is not the gateway ------------
+---
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: piko-issuer-edge-deny-others
+  namespace: piko-issuer
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: piko-issuer }
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notPrincipals: ["cluster.local/ns/istio-system/sa/istio-ingressgateway-service-account"]
+      to:
+        - operation: { ports: ["8080"] }

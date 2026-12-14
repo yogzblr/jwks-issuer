@@ -1,0 +1,66 @@
+# 04-piko-proxy-access.yaml
+# Phase 1 decision D-14: the Piko PROXY port (8000) has no token authentication. Access is controlled by the
+# network instead, so these two policies are REQUIRED, not optional.
+#   Part 1: NetworkPolicy (Kubernetes). Only labelled caller namespaces reach 8000.
+#   Part 2: Istio AuthorizationPolicy (only if the Piko pods have a sidecar). Only named service accounts reach 8000.
+# Apply the same pair in each Piko namespace (piko-k8, piko-agent).
+#
+# BEFORE YOU APPLY: a NetworkPolicy that selects the Piko pods makes every port not listed here default-deny.
+# The rules below therefore also list the agent port, admin/metrics and gossip. Check them against your CNI:
+#  - NodePort traffic is often source-NATed to the node address when externalTrafficPolicy is Cluster, so the 8001
+#    rule uses the node/NGINX ranges (ipBlock), not the NGINX pod/host identity.
+#  - Label each caller namespace:  kubectl label ns <caller-ns> piko-proxy-client=true
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: piko-access
+  namespace: piko-k8                 # repeat for piko-agent
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: piko }
+  policyTypes: [Ingress]
+  ingress:
+    # Proxy port: only labelled caller namespaces (D-14: network is the control).
+    - from:
+        - namespaceSelector:
+            matchLabels: { piko-proxy-client: "true" }
+      ports:
+        - { protocol: TCP, port: 8000 }
+    # Agent port: reached through the NodePort from the node / NGINX addresses only.
+    - from:
+        - ipBlock: { cidr: <NODE_OR_NGINX_CIDR> }
+      ports:
+        - { protocol: TCP, port: 8001 }
+    # Admin and metrics: monitoring namespace only.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }
+      ports:
+        - { protocol: TCP, port: 8002 }
+    # Gossip: Piko pods of this cluster only.
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: piko }
+      ports:
+        - { protocol: TCP, port: 8003 }
+        - { protocol: UDP, port: 8003 }
+---
+# Part 2 (only with a sidecar on the Piko pods). A DENY policy is safe to add: it refuses 8000 to anything that is
+# not a listed service account, including plain (non-mesh) traffic, and does not touch the other ports.
+apiVersion: security.istio.io/v1
+kind: AuthorizationPolicy
+metadata:
+  name: piko-proxy-callers-only
+  namespace: piko-k8                 # repeat for piko-agent
+spec:
+  selector:
+    matchLabels: { app.kubernetes.io/name: piko }
+  action: DENY
+  rules:
+    - from:
+        - source:
+            notPrincipals:
+              - "cluster.local/ns/<caller-ns>/sa/<caller-sa>"     # list every allowed caller
+      to:
+        - operation: { ports: ["8000"] }

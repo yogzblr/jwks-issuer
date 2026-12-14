@@ -1,0 +1,74 @@
+# 03-services-nodeports.yaml
+# The entry points NGINX connects to. NodePorts are reachable on every node; restrict them with the
+# host firewall (or a NetworkPolicy / Calico host endpoint) so that only the NGINX addresses can connect.
+#
+# Piko upstream port (agents' websocket) is 8001 by default; check your Piko chart/values.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: piko-k8-upstream
+  namespace: piko-k8
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: piko }
+  externalTrafficPolicy: Cluster          # Piko does not use the source address
+  ports:
+    - { name: upstream, port: 8001, targetPort: 8001, nodePort: 30101 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: piko-agent-upstream
+  namespace: piko-agent
+spec:
+  type: NodePort
+  selector: { app.kubernetes.io/name: piko }
+  externalTrafficPolicy: Cluster
+  ports:
+    - { name: upstream, port: 8001, targetPort: 8001, nodePort: 30102 }
+---
+# Istio ingress gateway: expose the piko-edge port as a NodePort. Merge this port into your existing gateway Service
+# (shown here as a patch-style fragment) and use Local so the policy sees NGINX's real address.
+apiVersion: v1
+kind: Service
+metadata:
+  name: istio-ingressgateway
+  namespace: istio-system
+spec:
+  type: NodePort
+  externalTrafficPolicy: Local            # keeps the source address; list only nodes with a gateway pod in NGINX
+  selector: { istio: ingressgateway }
+  ports:
+    - { name: http-piko-edge, port: 8080, targetPort: 8080, nodePort: 30080 }
+---
+# Issuer Service: port names start with the protocol so the sidecar treats them as HTTP.
+apiVersion: v1
+kind: Service
+metadata:
+  name: piko-issuer-edge
+  namespace: piko-issuer
+spec:
+  selector: { app.kubernetes.io/name: piko-issuer }
+  ports:
+    - { name: http-edge, port: 8080, targetPort: 8080 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: piko-issuer-jwks
+  namespace: piko-issuer
+spec:
+  selector: { app.kubernetes.io/name: piko-issuer }
+  ports:
+    - { name: http-jwks, port: 8081, targetPort: 8081 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: piko-issuer-service
+  namespace: piko-issuer
+spec:
+  selector: { app.kubernetes.io/name: piko-issuer }
+  ports:
+    - { name: http-service, port: 8443, targetPort: 8443 }   # plain HTTP behind the sidecar in mesh mode

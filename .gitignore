@@ -32,3 +32,11 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Compose test artifacts
+deploy/compose/.generated/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
