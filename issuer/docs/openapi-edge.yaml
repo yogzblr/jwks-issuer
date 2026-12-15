@@ -1,0 +1,74 @@
+openapi: 3.0.3
+info:
+  title: piko-issuer edge API (agent facing)
+  version: "1.0"
+  description: |
+    Served on the `edge` listener (default :8080) behind the Istio ingress gateway, which rewrites
+    `/proxy/<cluster>/v1/token` and `/proxy/<cluster>/v1/enroll` to `/v1/token` and `/v1/enroll`. The issuer never sees the
+    `/proxy` prefix; such a path is a 404. Exactly these two routes exist on the listener, POST only.
+
+    **Header contract.** NGINX sets these headers on every request (the load balancer terminates mTLS and NGINX checks revocation);
+    the gateway forwards them. The issuer does not rely on that: it parses and refuses anything malformed.
+
+    | Header | Rule |
+    |---|---|
+    | `X-Client-Verify` | exactly `SUCCESS` (a single value), else 403 |
+    | `X-Client-Cert` | URL-encoded PEM of the leaf certificate; parsed by the issuer, which computes issuer id, serial and SHA-256 fingerprint itself. Missing or unparsable: 403 |
+    | `X-Piko-Cluster` | one of the configured clusters (`CLUSTERS`); selects the audience; else 403 |
+    | `X-Real-IP` | source address for audit, rate limiting and enrollment-key source CIDRs |
+    | `X-Request-Id` | copied into logs and audit rows; generated if absent |
+    | `X-Client-Serial`, `-Subject`, `-Issuer`, `X-Forwarded-For` | audit only, recorded next to the values computed from the PEM; never used for a decision |
+    | `X-Piko-Tenant-Id`, `X-Piko-Endpoint-Id` | optional claims by the agent on `/v1/token`: they must equal the agent's own tenant and be among its assigned endpoints, else 403. They never widen anything. Ignored on `/v1/enroll` |
+
+    **Every non-2xx response is `application/json`** with a fixed body per status, so an agent can tell an issuer 403 ("revoked") from an
+    NGINX 403 (`text/html`, a certificate problem). All 403 bodies are identical whatever the reason; the reason is only in the audit row.
+    Every response carries `Cache-Control: no-store`.
+servers:
+  - url: https://piko.example.com/proxy/{cluster}
+    variables: { cluster: { default: k8, description: the Piko cluster name } }
+paths:
+  /v1/enroll:
+    post:
+      summary: Redeem an enrollment key, create the agent, return its credential and a first token
+      description: |
+        `Authorization: Bearer pke_...`. The agent generates its UUID (v4 or v7), saves it, then sends it. One transaction, in this order:
+        header contract and certificate identity; certificate registry lookup (403 if the certificate is unknown, not active or expired; this
+        happens before the key is touched); the key (hash, status, expiry, mode, source CIDR, uses left: 401); cluster and tenant match (403);
+        UUID checks (400 malformed, 403 if bound to another certificate); a certificate that already has an agent (409, the key is not counted);
+        the agent's tenant and endpoints come from the registry row or the tenant default, never from the request; the use is counted last.
+        A refused request never burns a key. The credential is returned once.
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { agent_uuid: { type: string, description: canonical lowercase UUID v4 or v7, not nil; optional only for a single key with a pre-assigned agent id } } } } }
+      responses:
+        "200":
+          description: Enrolled
+          content: { application/json: { schema: { type: object, properties: {
+            agent_id: { type: string }, tenant_id: { type: string }, agent_kind: { type: string, enum: [single, replicated] },
+            credential: { type: string, description: "pkc_... returned once" }, access_token: { type: string }, token_type: { type: string, example: Bearer },
+            expires_at: { type: string, format: date-time }, expires_in: { type: integer, example: 600 } } } } }
+        "400": { description: Malformed body or UUID, content: { application/json: { example: { error: bad_request } } } }
+        "401": { description: Unknown, expired, used, revoked, disabled-mode or out-of-range key (indistinguishable), content: { application/json: { example: { error: unauthorized } } } }
+        "403": { description: Header, registry, tenant, UUID, endpoint or cluster failure (identical body), content: { application/json: { example: { error: forbidden } } } }
+        "409": { description: This certificate is already enrolled, content: { application/json: { example: { error: already_enrolled, agent_kind: single } } } }
+        "429": { description: Too many failures from this source and credential prefix; Retry-After is set, content: { application/json: { example: { error: rate_limited } } } }
+        "503": { description: PostgreSQL or OpenBao unavailable, or the audit row could not be written; nothing was created or counted, content: { application/json: { example: { error: unavailable } } } }
+  /v1/token:
+    post:
+      summary: Renew the access token
+      description: |
+        `Authorization: Bearer pkc_...`. Body optional. Checks, with the same answer for unknown agent, wrong credential and malformed header:
+        credential (current, or the previous one inside `CREDENTIAL_GRACE`); agent, tenant and endpoint status; certificate binding
+        (`CERT_BINDING=require`); optional header cross-checks; endpoints (the agent's active, assigned endpoints in the requested cluster; a
+        revoked endpoint is dropped, none left is a refusal). The registry is not read. A token is never issued without a successful
+        Transit signature, and with `AUDIT_FAIL_MODE=closed` never without a successful audit write.
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { endpoints: { type: array, items: { type: string }, description: a subset of the agent's active endpoints in this cluster; an unassigned, revoked or other-cluster endpoint refuses the request } } } } }
+      responses:
+        "200":
+          description: Token
+          content: { application/json: { schema: { type: object, properties: { access_token: { type: string }, token_type: { type: string, example: Bearer }, expires_at: { type: string, format: date-time }, expires_in: { type: integer, example: 600 } } } } }
+        "400": { description: Malformed body }
+        "401": { description: Bad credential, content: { application/json: { example: { error: unauthorized } } } }
+        "403": { description: Anything revoked, disabled, not assigned, wrong cluster, header or binding failure }
+        "429": { description: Throttled failure; Retry-After is set. A valid credential is never throttled }
+        "503": { description: OpenBao or PostgreSQL unavailable }

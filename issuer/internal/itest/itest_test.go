@@ -346,6 +346,7 @@ func TestAppServesJWKSAndOps(t *testing.T) {
 	a.SetListenOverride(app.ListenerOps, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerJWKS, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerService, "127.0.0.1:0")
+	a.SetListenOverride(app.ListenerEdge, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -401,6 +402,48 @@ func TestAppServesJWKSAndOps(t *testing.T) {
 	if c, _, _ := get(app.ListenerService, "/.well-known/jwks.json"); c != 404 {
 		t.Fatalf("jwks on the service listener: %d", c)
 	}
+	// S-02: listener isolation. Each route answers on exactly one listener; everything else is a 404 there.
+	post := func(listener, path string) int {
+		r, err := http.Post("http://"+a.Addr(listener)+path, "application/json", strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		return r.StatusCode
+	}
+	listeners := []string{app.ListenerEdge, app.ListenerService, app.ListenerJWKS, app.ListenerOps}
+	routes := []struct {
+		method, path, only string
+	}{
+		{"POST", "/v1/token", app.ListenerEdge}, {"POST", "/v1/enroll", app.ListenerEdge},
+		{"GET", "/internal/v1/tenants", app.ListenerService}, {"GET", "/.well-known/jwks.json", app.ListenerJWKS},
+		{"GET", "/healthz", app.ListenerOps}, {"GET", "/readyz", app.ListenerOps}, {"GET", "/metrics", app.ListenerOps},
+		{"GET", "/proxy/k8/v1/token", ""}, {"POST", "/proxy/k8/v1/token", ""}, {"GET", "/", ""}, {"GET", "/debug/pprof/", ""}, {"GET", "/v1/token", ""},
+	}
+	for _, rt := range routes {
+		for _, l := range listeners {
+			var code int
+			if rt.method == "POST" {
+				code = post(l, rt.path)
+			} else {
+				code, _, _ = get(l, rt.path)
+			}
+			switch {
+			case rt.only == l:
+				if code == 404 {
+					t.Errorf("%s %s is missing on the %s listener", rt.method, rt.path, l)
+				}
+			case l == app.ListenerEdge && rt.method == "GET" && rt.path == "/v1/token":
+				if code != 405 {
+					t.Errorf("GET /v1/token on the edge listener: %d, want 405", code)
+				}
+			default:
+				if code != 404 {
+					t.Errorf("%s %s on the %s listener answered %d, want 404 (the route belongs to %q)", rt.method, rt.path, l, code, rt.only)
+				}
+			}
+		}
+	}
 	// Metrics.
 	_, _, m := get(app.ListenerOps, "/metrics")
 	for _, want := range []string{`issuer_openbao_up 1`, `issuer_keys{state="active"} 1`, fmt.Sprintf("issuer_schema_version %d", store.MaxSchema), `issuer_build_info`} {
@@ -417,6 +460,9 @@ func TestAppServesJWKSAndOps(t *testing.T) {
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("shutdown did not finish")
+	}
+	if strings.Contains(logs.String(), "MESH_TRUST_ACK") {
+		t.Fatal("the mesh warning must not appear when MESH_TRUST_ACK=true")
 	}
 	// The log never carries the OpenBao token or the database password.
 	tokB, _ := os.ReadFile(env.TokenFile)
@@ -446,13 +492,15 @@ func TestAppNotReadyWithBadOpenBaoToken(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := app.New(context.Background(), cfg, obs.NewLogger(io.Discard, "error"))
+	var logs strings.Builder
+	a, err := app.New(context.Background(), cfg, obs.NewLogger(&logs, "warn"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.SetListenOverride(app.ListenerOps, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerJWKS, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerService, "127.0.0.1:0")
+	a.SetListenOverride(app.ListenerEdge, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -478,4 +526,8 @@ func TestAppNotReadyWithBadOpenBaoToken(t *testing.T) {
 	}
 	cancel()
 	<-done
+	// S-01: mesh mode without MESH_TRUST_ACK starts with a warning (and the other test, with the ack, has none).
+	if !strings.Contains(logs.String(), "MESH_TRUST_ACK") {
+		t.Fatalf("no mesh trust warning in the log: %s", logs.String())
+	}
 }

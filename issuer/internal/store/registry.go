@@ -21,6 +21,7 @@ func InsertClientCert(ctx context.Context, q Querier, c ClientCert, now time.Tim
 
 // GetClientCert reads a registry row. It is called at enrollment and by the registry routes, never at token refresh.
 func GetClientCert(ctx context.Context, q Querier, issuerID, serial string, lock bool) (ClientCert, error) {
+	RegistryReads.Add(1)
 	sql := `SELECT ` + certCols + ` FROM client_certs WHERE issuer_id=$1 AND serial=$2`
 	if lock {
 		sql += ` FOR UPDATE`

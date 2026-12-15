@@ -133,6 +133,12 @@ func (m *Metrics) SetReady(ok bool) {
 	}
 }
 
+// RegisterRegistryReads exports the registry read counter (the registry is read at enrollment only).
+func (m *Metrics) RegisterRegistryReads(read func() int64) {
+	m.Registry.MustRegister(prometheus.NewCounterFunc(prometheus.CounterOpts{Name: "issuer_registry_reads_total",
+		Help: "Reads of the certificate registry (enrollment and registry routes; never token refresh)."}, func() float64 { return float64(read()) }))
+}
+
 // RegisterPool adds database pool gauges, read from stat at scrape time.
 func (m *Metrics) RegisterPool(stat func() PoolStat) {
 	g := func(name, help string, f func(PoolStat) float64) prometheus.Collector {

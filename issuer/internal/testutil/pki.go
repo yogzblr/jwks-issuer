@@ -52,6 +52,7 @@ type Issued struct {
 // IssueOpts shape a certificate.
 type IssueOpts struct {
 	CN        string
+	OU        []string
 	Serial    *big.Int
 	DNSNames  []string
 	IPs       []net.IP
@@ -75,7 +76,7 @@ func (ca *CA) Issue(o IssueOpts) Issued {
 	if o.NotAfter.IsZero() {
 		o.NotAfter = time.Now().Add(time.Hour)
 	}
-	tmpl := &x509.Certificate{SerialNumber: o.Serial, Subject: pkix.Name{CommonName: o.CN}, NotBefore: o.NotBefore, NotAfter: o.NotAfter,
+	tmpl := &x509.Certificate{SerialNumber: o.Serial, Subject: pkix.Name{CommonName: o.CN, OrganizationalUnit: o.OU}, NotBefore: o.NotBefore, NotAfter: o.NotAfter,
 		KeyUsage: x509.KeyUsageDigitalSignature, DNSNames: o.DNSNames, IPAddresses: o.IPs}
 	for _, u := range o.URIs {
 		pu, _ := url.Parse(u)

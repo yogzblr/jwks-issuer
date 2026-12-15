@@ -15,6 +15,7 @@ import (
 
 	"github.com/yogzblr/jwks-issuer/issuer/internal/clock"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/config"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/edge"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/events"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/jwks"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/keyring"
@@ -32,6 +33,7 @@ const (
 	ListenerOps     = "ops"
 	ListenerJWKS    = "jwks"
 	ListenerService = "service"
+	ListenerEdge    = "edge"
 )
 
 // App is the assembled issuer.
@@ -45,6 +47,7 @@ type App struct {
 	Tokens  *token.Issuer
 	Ops     *ops.Handler
 	Service *service.Server
+	Edge    *edge.Server
 	Events  *events.Recorder
 	Clock   clock.Clock
 
@@ -129,6 +132,9 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error
 		return nil, fmt.Errorf("service listener: %w", err)
 	}
 
+	a.Metrics.RegisterRegistryReads(store.RegistryReads.Load)
+	a.Edge = edge.New(edge.Server{DB: db, Cfg: cfg, Clock: a.Clock, Tokens: a.Tokens, Metrics: a.Metrics, Events: a.Events, Log: log})
+
 	a.Ops = ops.New(a.readinessChecks(), a.Metrics.Handler(), a.Metrics.SetReady)
 	return a, nil
 }
@@ -194,6 +200,7 @@ func (a *App) Run(ctx context.Context) error {
 		{ListenerOps, cfg.OpsAddr, a.Ops, nil},
 		{ListenerJWKS, cfg.JWKSAddr, jwks.Handler(a.Ring), nil},
 		{ListenerService, cfg.ServiceAddr, a.Service.Handler(), a.Service.TLSConfig()},
+		{ListenerEdge, cfg.EdgeAddr, a.Edge.Handler(), nil},
 	}
 	var servers []*http.Server
 	errc := make(chan error, len(ls)+1)
