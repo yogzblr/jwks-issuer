@@ -2,14 +2,19 @@ package service_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yogzblr/jwks-issuer/issuer/internal/certid"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/keyring"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/openbao"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/secrets"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/service"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/store"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/testutil"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/uuidx"
@@ -717,5 +722,113 @@ func waitFor(t *testing.T, cond func() bool, what string) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// The key routes against the PostgreSQL key_state table (advisory lock, audit in the same transaction) and a fake Transit.
+func TestKeyRoutesRotateAndRemove(t *testing.T) {
+	h := newHarness(t, false, nil)
+	bao := testutil.NewFakeBao(true)
+	defer bao.Close()
+	cl, err := openbao.New(openbao.Options{Addr: bao.URL(), Key: "piko-jwt", Token: openbao.StaticToken(bao.Token), RotateToken: openbao.StaticToken(bao.Rotate)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ring := keyring.New(keyring.Options{Transit: cl, Store: h.db, Clock: h.clk, RetireKeep: time.Hour, PublishDelay: 12 * time.Minute, RotationPeriod: 90 * 24 * time.Hour, RotateNext: true})
+	if err := ring.Maintain(ctx); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := service.New(service.Server{DB: h.db, Cfg: h.srv.Cfg, Clock: h.clk, Keys: ring, KeyOps: ring})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	call := func(method, path string) (int, map[string]any) {
+		req, _ := http.NewRequest(method, ts.URL+v1+path, nil)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		return r.StatusCode, m
+	}
+	_, list := call("GET", "/keys")
+	keys := list["keys"].([]any)
+	if len(keys) != 2 || keys[0].(M)["state"] != "active" || keys[1].(M)["state"] != "next" {
+		t.Fatalf("%v", keys)
+	}
+	oldKid := keys[0].(M)["kid"].(string)
+	// Too early.
+	if st, m := call("POST", "/keys/rotate"); st != 409 || m["error"] != "next_key_not_ready" {
+		t.Fatalf("%d %v", st, m)
+	}
+	h.clk.Advance(12 * time.Minute)
+	st, m := call("POST", "/keys/rotate")
+	if st != 200 || m["retired_kid"] != oldKid || m["active_kid"] == oldKid || m["next_kid"] == "" {
+		t.Fatalf("%d %v", st, m)
+	}
+	// The audit row was written in the same transaction as the state change.
+	rows, _ := store.ListAudit(ctx, h.db.Pool, time.Unix(0, 0), 100)
+	if len(rows) == 0 || rows[len(rows)-1].Action != "key.rotate" || rows[len(rows)-1].Actor != "mesh" {
+		t.Fatalf("%+v", rows)
+	}
+	// Emergency removal of the (new) active key.
+	_, list = call("GET", "/keys")
+	active := list["keys"].([]any)[0].(M)["kid"].(string)
+	st, m = call("POST", "/keys/"+active+"/remove")
+	if st != 200 || m["removed_kid"] != active || m["warning"] == "" || m["active_kid"] == active {
+		t.Fatalf("%d %v", st, m)
+	}
+	if st, _ := call("POST", "/keys/nope/remove"); st != 404 {
+		t.Fatalf("%d", st)
+	}
+	// OpenBao down: rotation and removal are refused with 503 and change nothing.
+	_, list = call("GET", "/keys")
+	before := len(list["keys"].([]any))
+	bao.SetDown(true)
+	if st, m := call("POST", "/keys/rotate"); st != 503 {
+		t.Fatalf("%d %v", st, m)
+	}
+	bao.SetDown(false)
+	if _, list = call("GET", "/keys"); len(list["keys"].([]any)) != before {
+		t.Fatal("a refused rotation changed the key set")
+	}
+}
+
+// The break-glass handler: admin routes without a certificate, registry writes refused, audited as "breakglass".
+func TestBreakGlassHandler(t *testing.T) {
+	h := newHarness(t, true, nil) // mtls on the normal listener; break-glass needs no certificate
+	bg := httptest.NewServer(h.srv.BreakGlass().Handler())
+	defer bg.Close()
+	do := func(method, path, body string) (int, map[string]any) {
+		req, _ := http.NewRequest(method, bg.URL+v1+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&m)
+		return r.StatusCode, m
+	}
+	if st, m := do("POST", "/tenants", `{"id":"payments"}`); st != 201 {
+		t.Fatalf("%d %v", st, m)
+	}
+	if st, _ := do("GET", "/tenants", ""); st != 200 {
+		t.Fatal(st)
+	}
+	if st, _ := do("POST", "/client-certs", `{"issuer_id":"aa","serial":"01","tenant_id":"payments","not_after":"2031-01-01T00:00:00Z"}`); st != 403 {
+		t.Fatalf("registry write through break-glass: %d", st)
+	}
+	if got := h.lastAudit().Actor; got != "breakglass" {
+		t.Fatalf("actor %q", got)
+	}
+	// The break-glass server does not weaken the normal listener: it still demands a certificate.
+	if _, err := h.raw("nobody", "GET", v1+"/tenants", nil, nil); err == nil {
+		t.Fatal("the normal listener lost its client certificate requirement")
 	}
 }

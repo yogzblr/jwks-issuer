@@ -2,17 +2,37 @@ package service
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
 
+	"github.com/yogzblr/jwks-issuer/issuer/internal/keyring"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/openbao"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/store"
 )
 
-// KeyOps performs key rotation and emergency removal through OpenBao Transit (session 4).
+// KeyOps performs key rotation and emergency removal through OpenBao Transit (*keyring.Ring implements it).
 type KeyOps interface {
-	Rotate(ctx context.Context, actor string) (map[string]any, error)
-	Remove(ctx context.Context, actor, kid string) (map[string]any, error)
+	Rotate(ctx context.Context, actor string) (keyring.RotateResult, error)
+	Remove(ctx context.Context, actor, kid string) (keyring.RemoveResult, error)
+}
+
+// keyErr maps lifecycle errors to API errors.
+func keyErr(err error) error {
+	var early *keyring.NotPublishedLongEnoughError
+	switch {
+	case errors.As(err, &early):
+		return conflict("next_key_not_ready", fmt.Sprintf("the next key was published too recently; it may become active at %s", early.ReadyAt.UTC().Format(time.RFC3339)))
+	case errors.Is(err, keyring.ErrNoNextKey):
+		return conflict("no_next_key", "there is no next key; check OPENBAO_ROTATE_TOKEN_FILE and the key_state rows")
+	case errors.Is(err, keyring.ErrUnknownKey):
+		return notFound("key")
+	case errors.Is(err, openbao.ErrUnavailable), errors.Is(err, openbao.ErrDenied), store.Unavailable(err):
+		return &apiErr{http.StatusServiceUnavailable, "unavailable", "OpenBao or the database is unavailable; nothing was changed"}
+	}
+	return err
 }
 
 func (s *Server) listKeys(c *call) error {
@@ -40,9 +60,9 @@ func (s *Server) rotateKey(c *call) error {
 	}
 	res, err := s.KeyOps.Rotate(c.ctx(), c.p.Name)
 	if err != nil {
-		return err
+		return keyErr(err)
 	}
-	c.json(http.StatusOK, res)
+	c.json(http.StatusOK, map[string]any{"retired_kid": res.RetiredKid, "active_kid": res.ActiveKid, "active_version": res.ActiveVersion, "next_kid": res.NextKid})
 	return nil
 }
 
@@ -52,9 +72,13 @@ func (s *Server) removeKey(c *call) error {
 	}
 	res, err := s.KeyOps.Remove(c.ctx(), c.p.Name, c.r.PathValue("kid"))
 	if err != nil {
-		return err
+		return keyErr(err)
 	}
-	c.json(http.StatusOK, res)
+	out := map[string]any{"removed_kid": res.RemovedKid, "was_state": string(res.WasState), "warning": res.Warning}
+	if res.Promoted != nil {
+		out["active_kid"], out["next_kid"] = res.Promoted.ActiveKid, res.Promoted.NextKid
+	}
+	c.json(http.StatusOK, out)
 	return nil
 }
 

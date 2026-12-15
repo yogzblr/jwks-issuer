@@ -94,12 +94,11 @@ func TestF02RuntimeRoleCannotRunDDL(t *testing.T) {
 			t.Fatalf("runtime role ran: %s", ddl)
 		}
 	}
-	// ...but reads and writes data.
-	env.Clean(t, "tenants")
-	if _, err := db.Pool.Exec(ctx, `INSERT INTO tenants (id) VALUES ('itest-f02')`); err != nil {
+	// ...but reads and writes data (in an isolated schema, so the shared database is never written by tests).
+	sdb := env.SchemaDB(t)
+	if _, err := sdb.Pool.Exec(ctx, `INSERT INTO tenants (id) VALUES ('itest-f02')`); err != nil {
 		t.Fatalf("runtime role cannot write data: %v", err)
 	}
-	t.Cleanup(func() { env.Clean(t, "tenants") })
 	m := env.Migrate(t)
 	if _, err := m.Exec(ctx, "CREATE TABLE itest_x (a int)"); err != nil {
 		t.Fatalf("migration role cannot run DDL: %v", err)
@@ -112,10 +111,8 @@ func TestF02RuntimeRoleCannotRunDDL(t *testing.T) {
 // Schema constraints that the code relies on.
 func TestSchemaConstraints(t *testing.T) {
 	env := testutil.IntegrationEnv(t)
-	db := openDB(t, env)
+	db := env.SchemaDB(t)
 	ctx := context.Background()
-	env.Clean(t, "agent_endpoints", "agent_certs", "agents", "endpoints", "tenants")
-	t.Cleanup(func() { env.Clean(t, "agent_endpoints", "agent_certs", "agents", "endpoints", "tenants") })
 	mustExec := func(sql string, args ...any) {
 		t.Helper()
 		if _, err := db.Pool.Exec(ctx, sql, args...); err != nil {
@@ -207,9 +204,7 @@ func realRing(t *testing.T, env testutil.IntEnv, db *store.DB) *keyring.Ring {
 // tampered tokens, alg changes and a wrong aud are rejected; the JWKS holds only EC P-256 ES256 keys.
 func TestRealTransitTokenVerifies(t *testing.T) {
 	env := testutil.IntegrationEnv(t)
-	db := openDB(t, env)
-	env.Clean(t, "key_state")
-	t.Cleanup(func() { env.Clean(t, "key_state") })
+	db := env.SchemaDB(t)
 	ring := realRing(t, env, db)
 	ctx := context.Background()
 	if err := ring.Reconcile(ctx); err != nil {
@@ -327,18 +322,17 @@ func TestDatabasePasswordFileReread(t *testing.T) {
 // App end to end against the real services: listeners, JWKS, ops, no secrets in the logs.
 func TestAppServesJWKSAndOps(t *testing.T) {
 	env := testutil.IntegrationEnv(t)
-	env.Clean(t, "key_state")
-	t.Cleanup(func() { env.Clean(t, "key_state") })
+	_, dbURL := env.SchemaDBURL(t)
 	e := map[string]string{
 		"ISSUER_URL": "https://issuer.test", "CLUSTERS": "k8=piko-k8,agent=piko-agent",
-		"DATABASE_URL": env.RuntimeURL, "OPENBAO_ADDR": env.BaoAddr, "OPENBAO_TOKEN_FILE": env.TokenFile,
+		"DATABASE_URL": dbURL, "OPENBAO_ADDR": env.BaoAddr, "OPENBAO_TOKEN_FILE": env.TokenFile,
 		"PRESTOP_DELAY": "10ms", "SCHEMA_WAIT": "5s", "MESH_TRUST_ACK": "true",
 	}
 	cfg, err := config.Load(config.MapEnv(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs strings.Builder
+	var logs testutil.SyncBuffer
 	a, err := app.New(context.Background(), cfg, obs.NewLogger(&logs, "debug"))
 	if err != nil {
 		t.Fatal(err)
@@ -483,16 +477,17 @@ func TestAppNotReadyWithBadOpenBaoToken(t *testing.T) {
 	env := testutil.IntegrationEnv(t)
 	bad := filepath.Join(t.TempDir(), "tok")
 	_ = os.WriteFile(bad, []byte("not-a-token"), 0o600)
+	_, dbURL := env.SchemaDBURL(t)
 	e := map[string]string{
 		"ISSUER_URL": "https://issuer.test", "CLUSTERS": "k8=piko-k8",
-		"DATABASE_URL": env.RuntimeURL, "OPENBAO_ADDR": env.BaoAddr, "OPENBAO_TOKEN_FILE": bad,
+		"DATABASE_URL": dbURL, "OPENBAO_ADDR": env.BaoAddr, "OPENBAO_TOKEN_FILE": bad,
 		"PRESTOP_DELAY": "10ms", "SCHEMA_WAIT": "5s",
 	}
 	cfg, err := config.Load(config.MapEnv(e))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logs strings.Builder
+	var logs testutil.SyncBuffer
 	a, err := app.New(context.Background(), cfg, obs.NewLogger(&logs, "warn"))
 	if err != nil {
 		t.Fatal(err)

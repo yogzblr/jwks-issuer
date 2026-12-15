@@ -12,11 +12,16 @@ if [ ! -s .generated/secrets.env ]; then
 fi
 scripts/prepare-images.sh
 scripts/prepare-piko.sh
+scripts/prepare-issuer.sh
+# The issuer reads the runtime database password from a file (it is re-read for every new connection).
+mkdir -p .generated/issuer-secrets
+. ./.generated/secrets.env
+( umask 022; printf '%s' "$RUNTIME_PASSWORD" > .generated/issuer-secrets/db_password )   # test stack only: the container runs as uid 65532
 scripts/render-edge.sh
 DC="docker compose --env-file .env.example --env-file .generated/secrets.env"
 $DC up -d --build
 # Wait ourselves: "up --wait" treats the one-shot jobs (certgen, flyway, openbao-init) that exit 0 as failures.
-ONESHOT=" certgen flyway openbao-init "
+ONESHOT=" certgen flyway openbao-init seed "
 i=0
 while :; do
   bad=""

@@ -53,11 +53,23 @@ type Row struct {
 	RetiredAt   *time.Time
 }
 
+// Tx is a set of key_state operations inside one critical section: Transact serialises all replicas (an advisory
+// lock in PostgreSQL), so reading the rows, creating a Transit key version and writing the state form one step.
+type Tx interface {
+	ListKeys(ctx context.Context) ([]Row, error)
+	// InsertKey adds a row; an existing kid is left untouched.
+	InsertKey(ctx context.Context, r Row) error
+	// SetState moves a row from one state to another and sets the matching timestamp; it fails if the row is not in from.
+	SetState(ctx context.Context, kid string, from, to State, now time.Time) error
+	// Audit writes an audit row in the same transaction as the state change.
+	Audit(ctx context.Context, action, actor string, details map[string]any, now time.Time) error
+}
+
 // Store persists key_state rows.
 type Store interface {
 	ListKeys(ctx context.Context) ([]Row, error)
-	// InsertKey adds a row; an existing kid is left untouched (several replicas may race).
-	InsertKey(ctx context.Context, r Row) error
+	// Transact runs fn in one critical section shared by all replicas. fn's error rolls back its writes.
+	Transact(ctx context.Context, fn func(Tx) error) error
 }
 
 // Key is a loaded key version.
@@ -76,6 +88,7 @@ type Key struct {
 type Transit interface {
 	ReadKey(ctx context.Context) (*openbao.KeyInfo, error)
 	CreateKey(ctx context.Context) error
+	RotateKey(ctx context.Context) error
 }
 
 // Observer receives gauges for metrics.
@@ -90,7 +103,14 @@ type Options struct {
 	Clock         clock.Clock
 	AutoCreateKey bool
 	RetireKeep    time.Duration // retired keys stay published this long after retirement
-	Observer      Observer
+	// PublishDelay is how long a next key must have been published before it may become active
+	// (JWKS_CACHE_TTL + 120 s). RotationPeriod is the age of the active key after which Maintain promotes next.
+	// RotateNext lets Maintain create the next key in Transit (needs the rotation token); without it no next key
+	// is ever created and the issuer only reports "no next key".
+	PublishDelay   time.Duration
+	RotationPeriod time.Duration
+	RotateNext     bool
+	Observer       Observer
 }
 
 // Ring holds the effective key set.
@@ -117,10 +137,45 @@ func New(o Options) *Ring {
 // Reconcile reads Transit and the stored state, bootstraps missing rows, and swaps in a new snapshot.
 // On any error the previous snapshot stays in place (the JWKS keeps serving the last good set).
 func (r *Ring) Reconcile(ctx context.Context) error {
+	return r.run(ctx, func(ctx context.Context, tx Tx, now time.Time) error { return nil })
+}
+
+// run executes step inside the shared critical section, after syncing the rows with Transit, then makes sure the
+// stored state is consistent and publishes the resulting snapshot (only after the transaction committed).
+func (r *Ring) run(ctx context.Context, step func(ctx context.Context, tx Tx, now time.Time) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	now := r.o.Clock.Now()
+	var snap *snapshot
+	var counts map[State]int
+	err := r.o.Store.Transact(ctx, func(tx Tx) error {
+		now := r.o.Clock.Now()
+		if err := r.sync(ctx, tx, now); err != nil {
+			return err
+		}
+		if err := step(ctx, tx, now); err != nil {
+			return err
+		}
+		rows, err := tx.ListKeys(ctx)
+		if err != nil {
+			return fmt.Errorf("list key_state: %w", err)
+		}
+		snap, counts, err = r.build(rows, now)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	r.snap.Store(snap)
+	if r.o.Observer != nil {
+		r.o.Observer.Keys(counts, len(snap.keys))
+	}
+	return nil
+}
 
+// sync makes sure every Transit key version has a row. Deterministic, so racing replicas agree: with no active key
+// the lowest new version becomes active, every other new version is "next". It also checks the key's properties
+// and that stored thumbprints still match Transit.
+func (r *Ring) sync(ctx context.Context, tx Tx, now time.Time) error {
 	info, err := r.o.Transit.ReadKey(ctx)
 	if errors.Is(err, openbao.ErrNotFound) && r.o.AutoCreateKey {
 		if err = r.o.Transit.CreateKey(ctx); err == nil {
@@ -139,26 +194,27 @@ func (r *Ring) Reconcile(ctx context.Context) error {
 	if len(info.Versions) == 0 {
 		return errors.New("transit key has no versions")
 	}
-
-	rows, err := r.o.Store.ListKeys(ctx)
+	rows, err := tx.ListKeys(ctx)
 	if err != nil {
 		return fmt.Errorf("list key_state: %w", err)
 	}
 	byKid := map[string]Row{}
+	byVersion := map[int]Row{}
 	hasActive := false
 	for _, row := range rows {
 		byKid[row.Kid] = row
+		byVersion[row.Version] = row
 		if row.State == Active {
 			hasActive = true
 		}
 	}
-
-	// Bootstrap rows for key versions that have none. Deterministic, so racing replicas agree:
-	// with no active key the lowest new version becomes active, every other new version is "next".
 	for _, pv := range info.Versions {
 		kid, err := Thumbprint(pv.Key)
 		if err != nil {
 			return err
+		}
+		if row, ok := byVersion[pv.Version]; ok && row.Kid != kid {
+			return fmt.Errorf("transit key version %d has thumbprint %s but key_state says %s", pv.Version, kid, row.Kid)
 		}
 		if _, ok := byKid[kid]; ok {
 			continue
@@ -174,32 +230,14 @@ func (r *Ring) Reconcile(ctx context.Context) error {
 			row.ActivatedAt = &t
 			hasActive = true
 		}
-		if err := r.o.Store.InsertKey(ctx, row); err != nil {
+		if err := tx.InsertKey(ctx, row); err != nil {
 			return fmt.Errorf("insert key_state: %w", err)
 		}
-	}
-	if rows, err = r.o.Store.ListKeys(ctx); err != nil {
-		return fmt.Errorf("list key_state: %w", err)
-	}
-
-	transitKid := map[int]string{}
-	for _, pv := range info.Versions {
-		kid, _ := Thumbprint(pv.Key)
-		transitKid[pv.Version] = kid
-	}
-
-	snap, counts, err := r.build(rows, transitKid, now)
-	if err != nil {
-		return err
-	}
-	r.snap.Store(snap)
-	if r.o.Observer != nil {
-		r.o.Observer.Keys(counts, len(snap.keys))
 	}
 	return nil
 }
 
-func (r *Ring) build(rows []Row, transitKid map[int]string, now time.Time) (*snapshot, map[State]int, error) {
+func (r *Ring) build(rows []Row, now time.Time) (*snapshot, map[State]int, error) {
 	counts := map[State]int{Next: 0, Active: 0, Retired: 0, Removed: 0}
 	var keys []Key
 	for _, row := range rows {
@@ -215,9 +253,6 @@ func (r *Ring) build(rows []Row, transitKid map[int]string, now time.Time) (*sna
 		kid, err := Thumbprint(pub)
 		if err != nil || kid != row.Kid {
 			return nil, nil, fmt.Errorf("key_state row %s does not match its public key (thumbprint %s)", row.Kid, kid)
-		}
-		if tk, ok := transitKid[row.Version]; ok && tk != row.Kid {
-			return nil, nil, fmt.Errorf("transit key version %d has thumbprint %s but key_state says %s", row.Version, tk, row.Kid)
 		}
 		keys = append(keys, Key{Kid: row.Kid, Version: row.Version, State: eff, Public: pub,
 			PublishedAt: row.PublishedAt, ActivatedAt: row.ActivatedAt, RetiredAt: row.RetiredAt})
@@ -250,7 +285,7 @@ func effective(row Row, now time.Time, retireKeep time.Duration) State {
 	return row.State
 }
 
-// Run reconciles every interval until ctx ends. Errors go to onError (may be nil).
+// Run maintains the key set (Maintain) every interval until ctx ends. Errors go to onError (may be nil).
 func (r *Ring) Run(ctx context.Context, interval time.Duration, onError func(error)) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
@@ -259,7 +294,7 @@ func (r *Ring) Run(ctx context.Context, interval time.Duration, onError func(err
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := r.Reconcile(ctx); err != nil && onError != nil && ctx.Err() == nil {
+			if err := r.Maintain(ctx); err != nil && onError != nil && ctx.Err() == nil {
 				onError(err)
 			}
 		}
@@ -376,11 +411,20 @@ func marshalPEM(pub *ecdsa.PublicKey) (string, error) {
 
 func parsePEM(s string) (*ecdsa.PublicKey, error) { return openbao.ParseECPublicKeyPEM(s) }
 
-// MemStore is an in-memory Store for unit tests.
+// MemStore is an in-memory Store for unit tests. Transact is one critical section, like the advisory lock.
 type MemStore struct {
-	mu   sync.Mutex
-	rows []Row
+	mu     sync.Mutex
+	rows   []Row
+	Audits []MemAudit
 }
+
+// MemAudit is an audit row recorded by MemStore.
+type MemAudit struct {
+	Action, Actor string
+	Details       map[string]any
+}
+
+type memTx struct{ m *MemStore }
 
 // ListKeys implements Store.
 func (m *MemStore) ListKeys(context.Context) ([]Row, error) {
@@ -389,20 +433,64 @@ func (m *MemStore) ListKeys(context.Context) ([]Row, error) {
 	return append([]Row(nil), m.rows...), nil
 }
 
-// InsertKey implements Store.
-func (m *MemStore) InsertKey(_ context.Context, r Row) error {
+// Transact implements Store.
+func (m *MemStore) Transact(ctx context.Context, fn func(Tx) error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for _, x := range m.rows {
-		if x.Kid == r.Kid {
-			return nil
-		}
+	saveRows := append([]Row(nil), m.rows...)
+	saveAudits := append([]MemAudit(nil), m.Audits...)
+	if err := fn(memTx{m}); err != nil {
+		m.rows, m.Audits = saveRows, saveAudits // roll back
+		return err
 	}
-	m.rows = append(m.rows, r)
 	return nil
 }
 
-// Update changes a row in place (test helper for lifecycle tests).
+// ListKeys implements Tx (the lock is already held).
+func (t memTx) ListKeys(context.Context) ([]Row, error) { return append([]Row(nil), t.m.rows...), nil }
+
+// InsertKey implements Tx.
+func (t memTx) InsertKey(_ context.Context, r Row) error {
+	for _, x := range t.m.rows {
+		if x.Kid == r.Kid {
+			return nil
+		}
+		if x.State == Active && r.State == Active {
+			return errors.New("memstore: a second active key")
+		}
+	}
+	t.m.rows = append(t.m.rows, r)
+	return nil
+}
+
+// SetState implements Tx.
+func (t memTx) SetState(_ context.Context, kid string, from, to State, now time.Time) error {
+	for i := range t.m.rows {
+		if t.m.rows[i].Kid == kid {
+			if t.m.rows[i].State != from {
+				return fmt.Errorf("memstore: key %s is %s, not %s", kid, t.m.rows[i].State, from)
+			}
+			t.m.rows[i].State = to
+			n := now
+			switch to {
+			case Active:
+				t.m.rows[i].ActivatedAt = &n
+			case Retired:
+				t.m.rows[i].RetiredAt = &n
+			}
+			return nil
+		}
+	}
+	return ErrUnknownKey
+}
+
+// Audit implements Tx.
+func (t memTx) Audit(_ context.Context, action, actor string, details map[string]any, _ time.Time) error {
+	t.m.Audits = append(t.m.Audits, MemAudit{action, actor, details})
+	return nil
+}
+
+// Update changes a row in place (test helper).
 func (m *MemStore) Update(kid string, f func(*Row)) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -411,4 +499,11 @@ func (m *MemStore) Update(kid string, f func(*Row)) {
 			f(&m.rows[i])
 		}
 	}
+}
+
+// InsertKey adds a row directly (test helper).
+func (m *MemStore) InsertKey(ctx context.Context, r Row) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return memTx{m}.InsertKey(ctx, r)
 }

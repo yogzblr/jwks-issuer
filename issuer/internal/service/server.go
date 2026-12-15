@@ -42,9 +42,10 @@ type Server struct {
 	// KeyOps carries the key rotation and removal operations (session 4); nil answers 501 until wired.
 	KeyOps KeyOps
 
-	mesh *struct{}
-	mtls *mtlsAuth
-	mux  *http.ServeMux
+	mesh  *struct{}
+	mtls  *mtlsAuth
+	fixed *Principal // break-glass: every request is this principal
+	mux   *http.ServeMux
 }
 
 // New builds the server and its routes. In mtls mode the certificate, CA and client mapping files must be readable.
@@ -67,6 +68,17 @@ func New(s Server) (*Server, error) {
 	}
 	s.routes()
 	return &s, nil
+}
+
+// BreakGlass returns a server for the break-glass listener (loopback only, reached with kubectl port-forward):
+// every request is the principal "breakglass" holding only the admin scope, so the admin routes work and the
+// certificate registry writes (cert-registry) do not. It shares the database and writes audit rows as "breakglass".
+func (s *Server) BreakGlass() *Server {
+	c := *s
+	c.fixed = &Principal{Name: "breakglass", Scopes: map[string]bool{ScopeAdmin: true}}
+	c.mesh, c.mtls = nil, nil
+	c.routes()
+	return &c
 }
 
 // TLSConfig returns the listener TLS configuration in mtls mode and nil in mesh mode.
@@ -221,6 +233,9 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request, rt route) {
 // authenticate returns the principal. In mesh mode the sidecar is trusted: every route is open to what reaches
 // the listener, and the Istio AuthorizationPolicy decides who that is. The XFCC URI (if any) names the actor.
 func (s *Server) authenticate(r *http.Request) (Principal, bool) {
+	if s.fixed != nil {
+		return *s.fixed, true
+	}
 	if s.mtls != nil {
 		return s.mtls.principal(r.TLS)
 	}

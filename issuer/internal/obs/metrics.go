@@ -139,6 +139,12 @@ func (m *Metrics) RegisterRegistryReads(read func() int64) {
 		Help: "Reads of the certificate registry (enrollment and registry routes; never token refresh)."}, func() float64 { return float64(read()) }))
 }
 
+// RegisterActiveKeyAge exports how long the active key has been active (alert: older than the rotation period plus a margin).
+func (m *Metrics) RegisterActiveKeyAge(age func() float64) {
+	m.Registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{Name: "issuer_active_key_age_seconds",
+		Help: "Seconds since the active signing key was activated."}, age))
+}
+
 // RegisterPool adds database pool gauges, read from stat at scrape time.
 func (m *Metrics) RegisterPool(stat func() PoolStat) {
 	g := func(name, help string, f func(PoolStat) float64) prometheus.Collector {

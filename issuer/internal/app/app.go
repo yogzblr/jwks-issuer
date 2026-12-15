@@ -30,10 +30,11 @@ import (
 
 // Names of the listeners, used by Addr.
 const (
-	ListenerOps     = "ops"
-	ListenerJWKS    = "jwks"
-	ListenerService = "service"
-	ListenerEdge    = "edge"
+	ListenerOps        = "ops"
+	ListenerJWKS       = "jwks"
+	ListenerService    = "service"
+	ListenerEdge       = "edge"
+	ListenerBreakGlass = "breakglass"
 )
 
 // App is the assembled issuer.
@@ -51,13 +52,15 @@ type App struct {
 	Events  *events.Recorder
 	Clock   clock.Clock
 
-	schemaOK   atomic.Bool
-	lastBaoOK  atomic.Int64 // unix nanos of the last successful OpenBao call
-	mu         sync.Mutex
-	addrs      map[string]string
-	bound      chan struct{}
-	boundOnce  sync.Once
-	listenAddr map[string]string // overrides for tests (use ":0")
+	baoGrace    time.Duration // a successful OpenBao call this recent counts as reachable (default 30 s)
+	schemaEvery time.Duration // how often the schema window is re-checked (default 30 s)
+	schemaOK    atomic.Bool
+	lastBaoOK   atomic.Int64 // unix nanos of the last successful OpenBao call
+	mu          sync.Mutex
+	addrs       map[string]string
+	bound       chan struct{}
+	boundOnce   sync.Once
+	listenAddr  map[string]string // overrides for tests (use ":0")
 }
 
 // baoObserver feeds metrics and remembers the last successful call.
@@ -77,7 +80,8 @@ func (o baoObserver) Up(up bool) { o.m.Up(up) }
 // New builds the dependencies. It opens no listener and does not contact OpenBao or PostgreSQL
 // (the pool connects lazily), so a missing dependency cannot prevent the process from reporting not-ready.
 func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error) {
-	a := &App{Cfg: cfg, Log: log, Clock: clock.Real{}, addrs: map[string]string{}, bound: make(chan struct{})}
+	a := &App{Cfg: cfg, Log: log, Clock: clock.Real{}, addrs: map[string]string{}, bound: make(chan struct{}),
+		baoGrace: 30 * time.Second, schemaEvery: 30 * time.Second}
 	a.Metrics = obs.NewMetrics(version.Version)
 
 	db, err := store.Open(ctx, cfg.DatabaseURL, cfg.DatabasePasswordFile)
@@ -109,7 +113,9 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error
 	a.Bao = bao
 
 	a.Ring = keyring.New(keyring.Options{Transit: bao, Store: db, Clock: a.Clock, AutoCreateKey: cfg.AutoCreateKey,
-		RetireKeep: cfg.RetireKeep(), Observer: a.Metrics})
+		RetireKeep: cfg.RetireKeep(), PublishDelay: cfg.PublishDelay(), RotationPeriod: cfg.RotationPeriod,
+		RotateNext: cfg.OpenBaoRotateTokenFile != "", Observer: a.Metrics})
+	a.Metrics.RegisterActiveKeyAge(func() float64 { return a.Ring.ActiveAge().Seconds() })
 
 	auds := map[string]string{}
 	for _, c := range cfg.Clusters {
@@ -125,7 +131,7 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error
 	a.Events = events.New(1024, func(ctx context.Context, typ string, payload map[string]any, at time.Time) error {
 		return store.InsertEvent(ctx, db.Pool, typ, payload, at)
 	}, a.Metrics.EventDrops.Inc, a.Clock.Now)
-	a.Service, err = service.New(service.Server{DB: db, Cfg: cfg, Clock: a.Clock, Events: a.Events, Log: log, Keys: a.Ring})
+	a.Service, err = service.New(service.Server{DB: db, Cfg: cfg, Clock: a.Clock, Events: a.Events, Log: log, Keys: a.Ring, KeyOps: a.Ring})
 	if err != nil {
 		a.Events.Close()
 		db.Close()
@@ -137,6 +143,11 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error
 
 	a.Ops = ops.New(a.readinessChecks(), a.Metrics.Handler(), a.Metrics.SetReady)
 	return a, nil
+}
+
+// SetTimings shortens the OpenBao grace and the schema re-check interval (tests).
+func (a *App) SetTimings(baoGrace, schemaEvery time.Duration) {
+	a.baoGrace, a.schemaEvery = baoGrace, schemaEvery
 }
 
 // SetListenOverride makes a listener bind to addr instead of its configured address (tests use "127.0.0.1:0").
@@ -159,7 +170,7 @@ func (a *App) readinessChecks() []ops.Check {
 		}},
 		{Name: "database", Fn: func(ctx context.Context) error { return a.DB.Ping(ctx) }},
 		{Name: "openbao", Fn: func(ctx context.Context) error {
-			if time.Since(time.Unix(0, a.lastBaoOK.Load())) < 30*time.Second {
+			if time.Since(time.Unix(0, a.lastBaoOK.Load())) < a.baoGrace {
 				return nil
 			}
 			return a.Bao.Health(ctx)
@@ -201,6 +212,10 @@ func (a *App) Run(ctx context.Context) error {
 		{ListenerJWKS, cfg.JWKSAddr, jwks.Handler(a.Ring), nil},
 		{ListenerService, cfg.ServiceAddr, a.Service.Handler(), a.Service.TLSConfig()},
 		{ListenerEdge, cfg.EdgeAddr, a.Edge.Handler(), nil},
+	}
+	if cfg.BreakGlass != "" {
+		a.Log.Warn("the break-glass listener is enabled: it serves the admin routes without authentication on a loopback address", obs.FieldComponent, "config", "addr", cfg.BreakGlass)
+		ls = append(ls, listener{ListenerBreakGlass, cfg.BreakGlass, a.Service.BreakGlass().Handler(), nil})
 	}
 	var servers []*http.Server
 	errc := make(chan error, len(ls)+1)
@@ -305,7 +320,7 @@ func (a *App) startup(ctx context.Context) error {
 	// First key load: retry until it works; readiness stays false meanwhile.
 	delay := time.Second
 	for {
-		err := a.Ring.Reconcile(ctx)
+		err := a.Ring.Maintain(ctx)
 		if err == nil {
 			break
 		}
@@ -334,7 +349,7 @@ func (a *App) startup(ctx context.Context) error {
 
 // schemaWatch re-checks the schema window every 30 s so readiness reflects a schema that moves under us.
 func (a *App) schemaWatch(ctx context.Context) {
-	t := time.NewTicker(30 * time.Second)
+	t := time.NewTicker(a.schemaEvery)
 	defer t.Stop()
 	for {
 		select {

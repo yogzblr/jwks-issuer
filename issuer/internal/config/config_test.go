@@ -92,6 +92,10 @@ func TestErrors(t *testing.T) {
 		{"unknown service auth", with("SERVICE_AUTH", "none"), "SERVICE_AUTH"},
 		{"audit mode", with("AUDIT_FAIL_MODE", "maybe"), "AUDIT_FAIL_MODE"},
 		{"k8s needs role", with("OPENBAO_AUTH", "kubernetes"), "OPENBAO_K8S_ROLE"},
+		{"breakglass not loopback", with("BREAKGLASS_ADDR", "0.0.0.0:8082"), "loopback"},
+		{"breakglass all interfaces", with("BREAKGLASS_ADDR", ":8082"), "loopback"},
+		{"breakglass public ip", with("BREAKGLASS_ADDR", "10.1.2.3:8082"), "loopback"},
+		{"breakglass no port", with("BREAKGLASS_ADDR", "127.0.0.1"), "loopback"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -167,5 +171,14 @@ func TestRetireKeep(t *testing.T) {
 	c, _ := Load(MapEnv(with("JWKS_CACHE_TTL", "10s")))
 	if c.RetireKeep() != 900*time.Second+10*time.Second+120*time.Second {
 		t.Fatal(c.RetireKeep())
+	}
+}
+
+func TestBreakGlassLoopbackAccepted(t *testing.T) {
+	for _, a := range []string{"127.0.0.1:8082", "localhost:8082", "[::1]:8082"} {
+		c, err := Load(MapEnv(with("BREAKGLASS_ADDR", a)))
+		if err != nil || c.BreakGlass != a {
+			t.Errorf("%s: %v", a, err)
+		}
 	}
 }

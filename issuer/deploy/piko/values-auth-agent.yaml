@@ -1,0 +1,12 @@
+# Piko server configuration fragment for cluster "agent": token authentication of AGENTS (upstream) only.
+# Decision D-14 (phase 1): the proxy port (8000) has NO token authentication, so there is deliberately no proxy.auth
+# block here; the NetworkPolicy and Istio policy in deploy/k8s/piko-proxy-access.yaml are the control.
+# Never use a file:// JWKS (it does not reload). Start the issuer before Piko.
+upstream:
+  auth:
+    issuer: https://issuer.example.com          # must equal ISSUER_URL (the token iss)
+    audience: piko-agent                        # must equal the audience CLUSTERS gives this cluster (agent=piko-agent)
+    jwks:
+      endpoint: http://piko-issuer-jwks.piko-issuer.svc:8081/.well-known/jwks.json
+      cache_ttl: 10m                            # JWKS_CACHE_TTL of the issuer must equal this
+      timeout: 5s

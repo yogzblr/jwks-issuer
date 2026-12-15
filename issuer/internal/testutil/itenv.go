@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -76,6 +77,14 @@ func (e IntEnv) Clean(t testing.TB, tables ...string) {
 // packages can run in parallel without touching each other's rows.
 func (e IntEnv) SchemaDB(t testing.TB) *store.DB {
 	t.Helper()
+	db, _ := e.SchemaDBURL(t)
+	return db
+}
+
+// SchemaDBURL is SchemaDB that also returns the runtime connection URL (with the search_path), for tests that start the
+// whole application. The schema also gets a flyway_schema_history table with one row per applied file, as Flyway leaves it.
+func (e IntEnv) SchemaDBURL(t testing.TB) (*store.DB, string) {
+	t.Helper()
 	ctx := context.Background()
 	name := "t_" + strings.ReplaceAll(uuidx.New4(), "-", "")[:20]
 	m := e.Migrate(t)
@@ -99,6 +108,10 @@ func (e IntEnv) SchemaDB(t testing.TB) *store.DB {
 		}
 		exec(`SET search_path TO ` + name + `; ` + string(b))
 	}
+	exec(`SET search_path TO ` + name + `; CREATE TABLE flyway_schema_history (installed_rank int PRIMARY KEY, version text, description text, success boolean NOT NULL DEFAULT true)`)
+	for i, f := range files {
+		exec(fmt.Sprintf(`SET search_path TO %s; INSERT INTO flyway_schema_history VALUES (%d, '%d', '%s', true)`, name, i+1, versionOf(f), filepath.Base(f)))
+	}
 	exec(`SET search_path TO public`)
 	exec(`GRANT USAGE ON SCHEMA ` + name + ` TO ` + rcfg.User)
 	exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ` + name + ` TO ` + rcfg.User)
@@ -107,7 +120,8 @@ func (e IntEnv) SchemaDB(t testing.TB) *store.DB {
 	if strings.Contains(e.RuntimeURL, "?") {
 		sep = "&"
 	}
-	db, err := store.Open(ctx, e.RuntimeURL+sep+"search_path="+name, "")
+	url := e.RuntimeURL + sep + "search_path=" + name
+	db, err := store.Open(ctx, url, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +133,7 @@ func (e IntEnv) SchemaDB(t testing.TB) *store.DB {
 			_ = c.Close(context.Background())
 		}
 	})
-	return db
+	return db, url
 }
 
 func migrationsDir(t testing.TB) string {
@@ -133,3 +147,19 @@ func versionOf(p string) int {
 	_, _ = fmt.Sscanf(filepath.Base(p), "V%d__", &v)
 	return v
 }
+
+// SyncBuffer is a concurrency-safe log sink for tests.
+type SyncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+// Write implements io.Writer.
+func (s *SyncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+// String returns what was written so far.
+func (s *SyncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }

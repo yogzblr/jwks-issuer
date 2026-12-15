@@ -8,6 +8,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"sort"
@@ -290,6 +291,14 @@ func Load(env Getenv) (*Config, error) {
 	}
 	if c.EnrollmentKeyMax < 1 {
 		l.fail("ENROLLMENT_KEY_MAX_USES: must be at least 1")
+	}
+
+	// Break-glass: off by default; when on it must listen on a loopback address (operators use kubectl port-forward).
+	if c.BreakGlass != "" {
+		host, _, err := net.SplitHostPort(c.BreakGlass)
+		if ip := net.ParseIP(host); err != nil || (host != "localhost" && (ip == nil || !ip.IsLoopback())) {
+			l.fail("BREAKGLASS_ADDR: %q is not a loopback address with a port (for example 127.0.0.1:8082)", c.BreakGlass)
+		}
 	}
 
 	// Service authentication.
