@@ -5,10 +5,10 @@ Update this file at the end of every session. Tick items only when their exit cr
 | Session | Scope | Status | Date | Branch or commit | Notes |
 |---|---|---|---|---|---|
 | 0 | Foundations and compose skeleton | done (govulncheck skipped: database host not reachable from the sandbox) | 2026-12-15 | branch `claude/tender-einstein-aehvsv` | `make e2e-up`, `make e2e` (25 checks), `make verify`, `make licenses`, `make nginx-test` pass; see NOTES.md |
-| 1 | Issuer foundation (config, DB, OpenBao Transit, JWKS, JWT) | not started | | | |
-| 2 | Issuer service API | not started | | | |
-| 3 | Issuer edge listener and controls | not started | | | |
-| 4 | Issuer production readiness and image | not started | | | |
+| 1 | Issuer foundation (config, DB, OpenBao Transit, JWKS, JWT) | done (govulncheck skipped: database host not reachable) | 2026-12-15 | branch `build/issuer-track` | `make test-integration` (8 integration tests) and `make verify` pass; see NOTES.md `## Session 1 (issuer track)` |
+| 2 | Issuer service API | done | 2026-12-15 | branch `build/issuer-track` | service API, registry, enrollment keys, audit, OpenAPI; `make test-integration` and `make verify` pass; see NOTES.md `## Session 2 (issuer track)` |
+| 3 | Issuer edge listener and controls | done | 2026-12-15 | branch `build/issuer-track` | `/v1/token` and `/v1/enroll`, D-15 enrollment, T/R/S/A tests with `-race`; see NOTES.md `## Session 3 (issuer track)` |
+| 4 | Issuer production readiness and image | done (Helm chart, supply-chain signing and backup runbook not built; govulncheck skipped) | 2026-12-15 | branch `build/issuer-track` | `make e2e-up` brings the issuer up healthy; `make e2e` (42 checks) passes including enrollment through lb and Piko accepting the issued JWT; see NOTES.md `## Session 4 (issuer track)` |
 | 5 | Agent foundation and Phase 0 SDK path-prefix check | done (govulncheck skipped: `vuln.go.dev` blocked by the sandbox proxy) | 2026-12-15 | branch `build/agent-track` | D-12 resolved (SDK keeps the prefix); P-35 to P-40 and the other fake-edge P-tests pass with `-race`; see NOTES.md "Session 5 (agent track)" |
 | 6 | Agent tunnel, forwarding, image | done (govulncheck skipped; cosign and SBOM not done; real-Piko tests need `PIKO_BIN` and skip without it) | 2026-12-15 | branch `build/agent-track` | P-06 with a 30 s token: 1800 requests, 0 failed, against real Piko; `make agent-smoke` passes (non-root, read-only rootfs, no shell); finding: Piko needs `upstream.tenants` for the tenant header (compose Piko configs must change), see NOTES.md "Session 6 (agent track)" |
 | 7 | End-to-end scenarios E-01 to E-23 | not started | | | |

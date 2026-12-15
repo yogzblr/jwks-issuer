@@ -12,6 +12,61 @@ x-nginx: &nginx
   image: ${NGINX_IMAGE:-nginx:1.27.5-alpine}
   restart: "no"
 
+# The issuer. Test settings that differ from production (docs/NOTES.md): TOKEN_TTL 20s with the test floor TOKEN_TTL_MIN 10s
+# (production 600s, cap 900s), JWKS_CACHE_TTL 10s (production 10m, must equal Piko's cache_ttl), short enrollment and
+# credential-grace times, low failure-throttling limits. SERVICE_AUTH=mtls with a test service CA (no Istio mesh here).
+x-issuer-hardening: &issuer-hardening
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  restart: "no"
+x-issuer-env: &issuer-env
+  ISSUER_URL: https://issuer.piko.test
+  CLUSTERS: k8=piko-k8,agent=piko-agent
+  EDGE_ADDR: ":8080"
+  SERVICE_ADDR: ":8443"
+  JWKS_ADDR: ":8081"
+  OPS_ADDR: ":9090"
+  SERVICE_AUTH: mtls
+  SERVICE_TLS_CERT_FILE: /certs/issuer-service.pem
+  SERVICE_TLS_KEY_FILE: /certs/issuer-service.key
+  SERVICE_CLIENT_CA_FILE: /certs/piko-service-ca.pem
+  SERVICE_CLIENTS_FILE: /certs/service-clients.json
+  DATABASE_URL: postgres://piko_issuer@postgres:5432/piko_issuer?sslmode=disable
+  DATABASE_PASSWORD_FILE: /run/issuer/db_password
+  OPENBAO_ADDR: http://openbao:8200
+  OPENBAO_TOKEN_FILE: /tokens/issuer.token
+  OPENBAO_ROTATE_TOKEN_FILE: /tokens/rotate.token
+  TRANSIT_KEY: piko-jwt
+  TOKEN_TTL: 20s
+  TOKEN_TTL_MIN: 10s
+  JWKS_CACHE_TTL: 10s
+  ENROLLMENT_MODES: single,tenant
+  ENROLLMENT_TOKEN_TTL: 5m
+  ENROLLMENT_TOKEN_MAX_TTL: 48h
+  ENROLLMENT_KEY_MAX_USES: "50"
+  CREDENTIAL_GRACE: 30s
+  RATE_LIMIT_MAX_FAILURES: "30"
+  RATE_LIMIT_WINDOW: 30s
+  PRESTOP_DELAY: 1s
+  LOG_LEVEL: info
+x-issuer-volumes: &issuer-volumes
+  - openbao-tokens:/tokens:ro
+  - ./.generated/certs:/certs:ro
+  - ./.generated/issuer-secrets:/run/issuer:ro
+x-issuer-health: &issuer-health
+  test: ["CMD", "/piko-issuer", "healthcheck"]
+  interval: 2s
+  timeout: 4s
+  retries: 40
+  start_period: 3s
+x-issuer-deps: &issuer-deps
+  postgres: { condition: service_healthy }
+  flyway: { condition: service_completed_successfully }
+  openbao-init: { condition: service_completed_successfully }
+  certgen: { condition: service_completed_successfully }
+
 # Static addresses for the services NGINX names in upstream blocks: NGINX resolves upstream host names once, at start,
 # so a restarted container must come back on the same address (as the static node IPs of production do).
 networks:
@@ -88,6 +143,38 @@ services:
       - openbao-admin:/admin
       - openbao-tokens:/tokens
     depends_on: { openbao: { condition: service_started } }
+    networks: [piko-net]
+    restart: "no"
+
+  issuer:
+    build: { context: ./.generated/issuer-src, dockerfile: Dockerfile, args: { VERSION: compose } }   # staged by scripts/prepare-issuer.sh
+    image: piko-compose/issuer:dev
+    <<: *issuer-hardening
+    environment: *issuer-env
+    volumes: *issuer-volumes
+    ports:        # test only, loopback only: the ops port (health, metrics) and the mTLS service API the tests call
+      - "127.0.0.1:19090:9090"
+      - "127.0.0.1:18444:8443"
+    healthcheck: *issuer-health
+    depends_on: *issuer-deps
+    networks: [piko-net]
+
+  issuer-2:      # second replica (profile ha): same configuration, no published ports
+    profiles: [ha]
+    image: piko-compose/issuer:dev
+    <<: *issuer-hardening
+    environment: *issuer-env
+    volumes: *issuer-volumes
+    healthcheck: *issuer-health
+    depends_on: { issuer: { condition: service_healthy } }
+    networks: [piko-net]
+
+  seed:          # registers tenants, endpoints and the certificates (D-15) through the service API
+    build: { context: ../../test/e2e, args: { PROG: seed } }
+    image: piko-compose/seed:dev
+    command: ["-certs", "/certs", "-issuer", "https://issuer:8443"]
+    volumes: ["./.generated/certs:/certs:ro"]
+    depends_on: { issuer: { condition: service_healthy } }
     networks: [piko-net]
     restart: "no"
 

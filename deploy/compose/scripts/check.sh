@@ -20,15 +20,17 @@ urlenc() { python3 -c "import urllib.parse,sys; print(urllib.parse.quote(sys.arg
 
 # 1. services
 bad=$($DC ps -a --format '{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}' | awk -F'|' '
-  $1~/^(certgen|flyway|openbao-init)$/ { if ($2!="exited"||$4!="0") print $1; next }
+  $1~/^(certgen|flyway|openbao-init|seed)$/ { if ($2!="exited"||$4!="0") print $1; next }
   { if ($2!="running"||$3!="healthy") print $1 }')
 [ -z "$bad" ] && pass "every service healthy (one-shot jobs exited 0)" || fail "service health" "$bad"
 
 # 2. token request through lb reaches gateway-sim; gateway-sim answers 502 because no issuer exists yet
-if $DC ps --format '{{.Service}}' | grep -qx issuer; then want=any; else want=502; fi
+# With the issuer running, a valid certificate and no credential reaches the issuer, which answers 401 (JSON).
+# (Session 0, before the issuer existed, expected 502 from gateway-sim.)
+if $DC ps --format '{{.Service}}' | grep -qx issuer; then UP=401; else UP=502; fi
 got=$(call agent-a)
-[ "$want" = any ] && pass "token request through lb with a valid certificate -> $got" || expect "token request through lb, no issuer yet (gateway-sim 502)" 502 "$got"
-$DC logs gateway-sim 2>&1 | grep -q '"POST /proxy/k8/v1/token" -> /v1/token 502' && pass "request visible in gateway-sim log (rewritten to /v1/token)" || fail "gateway-sim log" "no entry"
+expect "token request through lb with a valid certificate (UP=$UP)" $UP "$got"
+$DC logs gateway-sim 2>&1 | grep -q "\"POST /proxy/k8/v1/token\" -> /v1/token $UP" && pass "request visible in gateway-sim log (rewritten to /v1/token)" || fail "gateway-sim log" "no entry"
 
 # 3. no client certificate / wrong CA / expired are refused at the LB (400, never forwarded)
 expect "no client certificate refused" 400 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem -X POST $LB/proxy/k8/v1/token)"
@@ -46,15 +48,15 @@ $DC logs edge 2>&1 | grep -q 'serial=DEADBEEF' && fail "header overwrite" "forge
 EI=$(urlenc "$ISS")
 $DC exec -T ocsp-stub /usr/local/bin/prog ctl PUT "/v1/revocations/$EI/$SER" >/dev/null
 expect "revoked serial refused" 403 "$(call agent-a)"
-expect "other (unrevoked) agent still reaches the gateway" 502 "$(call agent-b)"
+expect "other (unrevoked) agent still reaches the gateway" $UP "$(call agent-b)"
 $DC exec -T ocsp-stub /usr/local/bin/prog ctl DELETE "/v1/revocations/$EI/$SER" >/dev/null
-expect "after un-revoking the request passes again" 502 "$(call agent-a)"
+expect "after un-revoking the request passes again" $UP "$(call agent-a)"
 $DC stop ocsp-stub >/dev/null 2>&1
 # auth_request turns an unreachable status service into 500 (not 403): refused and never forwarded.
 expect "ocsp-stub stopped: fail closed (auth_request error -> 500)" 500 "$(call agent-a)"
 $DC start ocsp-stub >/dev/null 2>&1
-i=0; until [ "$(call agent-a)" = 502 ] || [ $i -ge 15 ]; do i=$((i+1)); sleep 1; done
-expect "ocsp-stub back: requests pass again" 502 "$(call agent-a)"
+i=0; until [ "$(call agent-a)" = $UP ] || [ $i -ge 15 ]; do i=$((i+1)); sleep 1; done
+expect "ocsp-stub back: requests pass again" $UP "$(call agent-a)"
 
 # 6. legacy listener answers 404 for the enroll and token paths (E-13 preview)
 for p in /proxy/k8/v1/token /proxy/k8/v1/enroll /v1/token /v1/enroll; do
@@ -67,7 +69,7 @@ NET=piko-e2e_piko-net
 bao() { docker run --rm --network $NET -v piko-e2e_openbao-tokens:/tokens:ro -e BAO_ADDR=http://openbao:8200 --entrypoint sh "${OPENBAO_IMAGE:-openbao/openbao:2.7.3}" -c "$1" 2>&1; }
 IN=$(printf 'eyJhbGciOiJFUzI1NiJ9.e30' | base64 | tr -d '\n')
 out=$(bao "BAO_TOKEN=\$(cat /tokens/issuer.token) bao write -format=json transit/sign/piko-jwt/sha2-256 input=$IN marshaling_algorithm=jws")
-echo "$out" | grep -q '"signature": *"vault:v1:' && pass "Transit signs with the issuer's periodic token (ecdsa-p256, jws)" || fail "transit sign" "$out"
+echo "$out" | grep -Eq '"signature": *"vault:v[0-9]+:' && pass "Transit signs with the issuer's periodic token (ecdsa-p256, jws)" || fail "transit sign" "$out"
 out=$(bao "BAO_TOKEN=\$(cat /tokens/issuer.token) bao token lookup -format=json")
 echo "$out" | tr -d ' \n' | grep -q '"period":2592000' && echo "$out" | tr -d ' \n' | grep -q '"policies":\["piko-issuer"\]' && pass "issuer token is periodic (720h) with only the piko-issuer policy" || fail "issuer token" "$out"
 out=$(bao "BAO_TOKEN=\$(cat /tokens/issuer.token) bao write -f transit/keys/piko-jwt/rotate")
@@ -83,7 +85,37 @@ q() { docker run --rm --network $NET -e PGPASSWORD="$2" postgres:18.7-alpine psq
 out=$(q piko_issuer "$RUNTIME_PASSWORD" "CREATE TABLE should_fail(x int)")
 echo "$out" | grep -qi 'permission denied' && pass "runtime role has no DDL" || fail "runtime DDL" "$out"
 out=$(q piko_migrate "$MIGRATE_PASSWORD" "SELECT version FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 1")
-[ "$out" = 1 ] && pass "flyway applied migration V1 (empty baseline)" || fail "flyway history" "$out"
+[ "$out" = 3 ] && pass "flyway applied the migrations up to V3" || fail "flyway history" "$out"
+
+# 9. Issuer (session 4): enrollment through the LB, a token, and a Piko server that accepts it
+SVC=https://localhost:18444/internal/v1
+svc() { who=$1; shift; curl -s --cacert $C/piko-service-ca.pem --cert $C/$who.pem --key $C/$who.key -H 'Content-Type: application/json' "$@"; }
+jget() { python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))"; }
+AID_OLD=$(svc svc-admin $SVC/agents | python3 -c "import json,sys; print(' '.join(a['id'] for a in json.load(sys.stdin)['agents'] if a['cert_serial']))")
+for a in $AID_OLD; do svc svc-admin -X POST $SVC/agents/$a/reset-enrollment >/dev/null; done   # lets make e2e run again on the same stack
+KEY=$(svc svc-enroll -d '{"tenant_id":"payments","cluster":"k8"}' $SVC/enrollment-tokens | jget token)
+case "$KEY" in pke_*) pass "enrollment key created through the service API (mTLS, scope enroll-admin)";; *) fail "enrollment key" "$KEY";; esac
+UUID=$(python3 -c 'import uuid; print(uuid.uuid4())')
+ENR=$(curl -s --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $KEY" -d "{\"agent_uuid\":\"$UUID\"}" $LB/proxy/k8/v1/enroll)
+CRED=$(echo "$ENR" | jget credential); JWT=$(echo "$ENR" | jget access_token)
+case "$CRED" in pkc_*) pass "agent-a enrolled through lb: credential and first token returned (agent_id $(echo "$ENR" | jget agent_id | cut -c1-8)...)";; *) fail "enrollment through lb" "$ENR";; esac
+REF=$(curl -s --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -X POST $LB/proxy/k8/v1/token)
+case "$(echo "$REF" | jget access_token)" in eyJ*) pass "/v1/token through lb with the credential returns a JWT";; *) fail "token refresh" "$REF";; esac
+expect "token request with the same certificate but a wrong credential" 401 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H 'Authorization: Bearer pkc_x' -X POST $LB/proxy/k8/v1/token)"
+expect "second enrollment of the same certificate is 409" 409 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $(svc svc-enroll -d '{"tenant_id":"payments","cluster":"k8","kind":"tenant","max_uses":2}' $SVC/enrollment-tokens | jget token)" -d "{\"agent_uuid\":\"$(python3 -c 'import uuid; print(uuid.uuid4())')\"}" $LB/proxy/k8/v1/enroll)"
+curl -s http://localhost:19090/.well-known/jwks.json >/dev/null 2>&1; JW=$($DC exec -T piko-k8 wget -qO- http://issuer:8081/.well-known/jwks.json 2>/dev/null)
+echo "$JW" | python3 -c "import json,sys; k=json.load(sys.stdin)['keys']; assert k and all(x['kty']=='EC' and x['crv']=='P-256' and x['alg']=='ES256' for x in k)" 2>/dev/null && pass "JWKS served to Piko: EC P-256 ES256 keys only" || fail "JWKS" "$JW"
+# A hand-made piko agent with the issued JWT must be accepted by the compose piko-k8 and carry traffic to the echo backend.
+docker rm -f piko-itest-agent >/dev/null 2>&1
+docker run -d --rm --name piko-itest-agent --network $NET piko-compose/piko:5582231 agent http orders-api echo:9000 --connect.url http://piko-k8:8001 --connect.token "$JWT" >/dev/null
+i=0; code=000; until [ "$code" = 200 ] || [ $i -ge 12 ]; do i=$((i+1)); sleep 1; code=$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: orders-api' http://127.0.0.1:18000/ 2>/dev/null); done
+expect "piko-k8 accepted the issued JWT: traffic to endpoint orders-api reaches echo" 200 "$code"
+docker rm -f piko-itest-agent >/dev/null 2>&1
+# A token for another endpoint is refused by Piko (piko.endpoints): the same JWT cannot listen for 'billing-api'.
+docker run -d --rm --name piko-itest-agent2 --network $NET piko-compose/piko:5582231 agent http billing-api echo:9000 --connect.url http://piko-k8:8001 --connect.token "$(curl -s --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -X POST $LB/proxy/k8/v1/token | jget access_token)" >/dev/null
+sleep 4; expect "a JWT without the endpoint in piko.endpoints is refused by Piko (no listener: 502 from the proxy)" 502 "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: billing-api' http://127.0.0.1:18000/ 2>/dev/null)"
+docker rm -f piko-itest-agent2 >/dev/null 2>&1
+svc svc-admin -X POST $SVC/agents/$(echo "$ENR" | jget agent_id)/reset-enrollment >/dev/null
 
 echo; [ $FAIL -eq 0 ] && echo "check: all passed" || echo "check: $FAIL FAILED"
 exit $FAIL

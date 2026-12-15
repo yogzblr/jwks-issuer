@@ -2,7 +2,7 @@
 MODULES := issuer agent test/e2e
 export PATH := $(PATH):$(shell go env GOPATH)/bin
 
-.PHONY: build test lint licenses verify e2e-up e2e e2e-down nginx-test
+.PHONY: build test lint licenses verify e2e-up e2e e2e-down nginx-test test-integration
 
 build:
 	cd issuer && go build -trimpath -o ../bin/piko-issuer ./cmd/piko-issuer
@@ -34,6 +34,11 @@ e2e:
 # Removes containers, networks, volumes and the generated certificates (passwords and the Piko source copy are kept).
 e2e-down:
 	deploy/compose/scripts/down.sh
+
+# Issuer integration tests against the compose postgres and openbao (starts only those services, published on 127.0.0.1).
+test-integration:
+	deploy/compose/scripts/itest-up.sh
+	. deploy/compose/.generated/itest.env && cd issuer && go test -race -count=1 ./...
 
 # Session 6 (agent track): build the agent image and run the static-key smoke test of the "agents" profile.
 .PHONY: agent-image agent-smoke
