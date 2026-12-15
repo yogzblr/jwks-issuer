@@ -6,13 +6,16 @@ proxy:
   bind_addr: ":8000"
 upstream:
   bind_addr: ":8001"
-  auth:
-    issuer: https://issuer.piko.test
-    audience: piko-k8
-    jwks:
-      endpoint: http://issuer:8081/.well-known/jwks.json
-      cache_ttl: 10s
-      timeout: 5s
+  tenants:
+    # x-piko-tenant-id (agent --tenant-id) must be listed here; upstream.auth alone refuses it with "unknown tenant" (K-1).
+    - id: piko-jwt
+      auth:
+        issuer: https://issuer.piko.test
+        audience: piko-k8
+        jwks:
+          endpoint: http://issuer:8081/.well-known/jwks.json
+          cache_ttl: 10s
+          timeout: 5s
 admin:
   bind_addr: ":8002"
 log:
