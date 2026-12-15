@@ -40,3 +40,8 @@ deploy/compose/.generated/
 !.env.example
 *.pem
 *.key
+
+# Go build output
+/bin/
+issuer/piko-issuer
+agent/piko-tunnel
