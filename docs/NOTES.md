@@ -371,7 +371,7 @@ Base: the branch was cut from `fix/validation-2026-12-15` (094a9dd), not from `m
 | `tokenclient` unit (fake issuer with the real cross-check) | `TestHeaders`: `forbidden header sent: X-Piko-Tenant-Id`; `TestRenewalWithPikoSelectorConfigured`: `renewal 1: token: HTTP 403 (revoked)` | pass |
 | Real agent, real stack, `agent-renewal.sh 5` (commit c8d05b9, image built from the unfixed source) | `renewals=1 renew_failures=1 requests=11 non_2xx=0 seconds=9`, agent log: `the issuer refused to mint a token (403) ... state Revoked`, FAILED | `renewals=5 renew_failures=0 requests=53 non_2xx=0 seconds=53`, ok |
 
-The unit red output is in commit 951c4ac's message context; the integration level is the compose stack rather than `issuer/internal/itest`: that module cannot import the agent (separate module, `internal/`), so the real agent code runs as the image. `make test-integration` therefore does not contain a K-4 test; `make e2e` does.
+The unit red output is the two lines quoted in the table (commit 951c4ac is the failing state); the integration level is the compose stack rather than `issuer/internal/itest`: that module cannot import the agent (separate module, `internal/`), so the real agent code runs as the image. `make test-integration` therefore does not contain a K-4 test; `make e2e` does.
 
 ### Results
 
