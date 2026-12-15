@@ -28,7 +28,7 @@ agent -> optional proxy -> load balancer (terminates mTLS) -> NGINX :8081 (OCSP 
 
 | Path | Contents |
 |---|---|
-| `docs/design/` | Architecture and security design (PDF, v3.1), edge configuration guide (PDF), topology diagram (SVG, JPG) |
+| `docs/design/` | Architecture and security design (PDF, v3.2), edge configuration guide (PDF), topology diagram (SVG, JPG) |
 | `docs/presentations/` | Review deck (PPTX) |
 | `docs/DECISIONS.md` | Decision register D-1 to D-14 |
 | `docs/prompts/` | **Master multi-session build prompt (`00-...`)** and the four specification prompts: Kubernetes manager, `piko-tunnel` agent, `piko-issuer`, `piko-ocsp` |

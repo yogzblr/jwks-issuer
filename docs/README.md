@@ -9,8 +9,8 @@
 | `DECISIONS.md` | Decision register D-1 to D-14 and standing assumptions |
 | `prompts/00-master-build-prompt.md` | Multi-session build plan: issuer, agent, docker-compose end-to-end tests |
 | `prompts/prompt-1-extend-k8s-manager.md` | Spec: extend the Go Kubernetes manager (not part of the first build) |
-| `prompts/prompt-2-new-piko-tunnel-agent.md` | Spec (v3.1): `piko-tunnel` agent |
-| `prompts/prompt-3-build-piko-issuer.md` | Spec (v3.1): `piko-issuer`; section 14 is the phase 2 proxy-credential design |
+| `prompts/prompt-2-new-piko-tunnel-agent.md` | Spec (v3.2): `piko-tunnel` agent |
+| `prompts/prompt-3-build-piko-issuer.md` | Spec (v3.2): `piko-issuer`; section 14 is the phase 2 proxy-credential design |
 | `prompts/prompt-4-build-ocsp-status-service.md` | Spec: `piko-ocsp` revocation status service |
 | `PROGRESS.md`, `NOTES.md` | Build status and findings |
 | `../config/README.md` | Edge configuration files and go-live checklist |
