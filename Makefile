@@ -28,7 +28,7 @@ e2e-up:
 	deploy/compose/scripts/up.sh
 
 # Session 0: the smoke checks. Later sessions add the Go scenarios under test/e2e.
-e2e:
+e2e: agent-image
 	deploy/compose/scripts/check.sh
 
 # Removes containers, networks, volumes and the generated certificates (passwords and the Piko source copy are kept).
