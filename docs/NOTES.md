@@ -113,3 +113,35 @@ Without the environment variables the integration tests skip with a one-line rea
 - Separate events database (`EVENTS_DATABASE_URL`) and its migration location.
 - Kubernetes auth login (`K8sLogin`) is implemented and parsed, but only unit-level reasoning covers it; there is no kubernetes auth method in compose.
 - `govulncheck` has not run anywhere yet.
+
+## Session 2 (issuer track): service API (2026-12-15)
+
+What exists: `issuer/internal/service` (the `/internal/v1` API, mesh and mtls authentication, scope checks), `store` functions for tenants, endpoints, agents, enrollment keys, the certificate registry and audit, `events` (asynchronous at-most-once recorder), `secrets` (`pkc_` and `pke_` generation, SHA-256, constant-time compare), `certid` (registry key from a parsed certificate), Flyway `V3__d15_registry_enrollment.sql`, `issuer/docs/openapi-service.yaml`. The service listener is wired in `app` (default `:8443`; plain HTTP in `mesh`, TLS with required client certificates in `mtls`).
+
+### What was run and what it showed
+
+| Command | Result |
+|---|---|
+| `make test-integration` | every package passes with `-race`; the service tests (S-01 mtls and scope matrix, S-03 reload, S-06 enrollment TTL, R-07 cascade, R-09, R-10 registry authorization) and the store tests (one-time use, exact use counting under 30 concurrent redemptions of a 7-use key, expiry boundary to the nanosecond, endpoint conflict rules, one certificate one agent, credential grace, reset) ran against the real PostgreSQL |
+| `make verify` | gofmt, vet, staticcheck, race tests, licence gate pass; `govulncheck` skipped as in session 1 |
+
+Integration tests that need PostgreSQL create an **isolated schema** per test (`testutil.IntEnv.SchemaDB`): the migration role applies the shipped `V*.sql` files with a `search_path`, the runtime role gets DML on that schema, and the schema is dropped at cleanup. Packages can therefore run in parallel. This applies the same SQL files Flyway applies to the compose database, but not through Flyway itself; the compose database is migrated by the Flyway container (`itest-up.sh` now always re-runs it, so a new migration reaches an existing volume).
+
+### Decisions and interpretations
+
+- **Single key = enrollment key with `max_uses = 1`.** One atomic `UPDATE ... WHERE status='active' AND expires_at > now AND used_count < max_uses` counts a use (`store.UseKey`); with any number of concurrent callers exactly `max_uses` succeed. The key reaches status `used` when `used_count = max_uses` (both kinds). A check constraint stops `used_count > max_uses`.
+- **Mesh mode grants every scope** to whatever reaches the listener; the Istio `AuthorizationPolicy` decides who that is (as the prompt says). The URI from `X-Forwarded-Client-Cert`, if the sidecar sets one, names the actor in the audit row; otherwise the actor is `mesh`. In `mtls` mode the client file (`SERVICE_CLIENTS_FILE`, JSON) maps CN, DNS SAN or URI SAN to scopes; a valid certificate that is not in the file is refused with 401/403. The client file, the CA file and the server certificate are re-read when they change (checked once a second); a broken new file keeps the previous content and is logged (tested).
+- **Scopes per route**: tenants, endpoints, agents, keys, audit: `admin`. Enrollment keys: `enroll-admin` or `admin`. Registry writes: `cert-registry` only; registry reads: `cert-registry` or `admin`. `enroll-admin` cannot read the registry.
+- **Registry cascade** (PATCH): status to `disabled` or `revoked`, or a move to another tenant, sets the bound agent to `disabled` in the same transaction. **The credential is left in place** so the next `/v1/token` is answered `403` (disabled) as R-07 and E-23 require, not `401`. Two audit rows are written (`client_cert.update` and `agent.disable_cascade`). Setting the row back to `active` does not re-enable the agent; an operator patches the agent or uses `reset-enrollment`. Registry key normalisation: `issuer_id` lowercase hex, `serial` as minimal big-endian bytes in lowercase hex (so `0ABC`, `0abc`, `00:0a:bc` are one key); `certid.FromCertificate` computes the same from a parsed certificate (tested), which the edge (session 3) must use. A database check constraint refuses non-canonical keys.
+- **`reset-enrollment` deletes the agent row** (and its credential, certificate binding and endpoint assignments) rather than keeping a disabled shell: that is what frees the UUID and the certificate for a new enrollment, and audit rows survive. The old credential is then refused as an unknown credential (`401`), the same as any wrong credential.
+- **Tenant default endpoints** live in `tenants.default_endpoints` (V3); the registry row's `endpoints` (nullable) overrides them. Both are consumed at enrollment (session 3).
+- **Enrollment key creation**: a tenant key needs `max_uses` (1 to `ENROLLMENT_KEY_MAX_USES`), carries no agent id or endpoints, and needs `ENROLLMENT_MODES` to include `tenant` (`400 mode_disabled` otherwise; the edge's `401` for presenting such a key is session 3). A single key may carry a pre-assigned agent id (canonical lowercase UUID v4/v7) and endpoints that must exist in the tenant and cluster. The tenant must be `active`. `ttl` omitted uses `ENROLLMENT_TOKEN_TTL`; above `ENROLLMENT_TOKEN_MAX_TTL` is `400 ttl_too_long`, never capped; below 1 minute or unparsable is `400 invalid_ttl`. The token is in the creation response only; reads and list never carry it or its hash, and a test scans logs, reads and audit rows for the token and credential material.
+- **Audit is part of the change's transaction**; if the audit insert fails the change is rolled back and the answer is `503 audit_unavailable` (tested by adding a failing check constraint). Refused requests and reads write no audit row; refusals are logged (without bodies).
+- **Events** are queued (1024) and written by one goroutine after the commit; a full queue or a failed write drops the event and counts `issuer_event_drops_total`; `Emit` never blocks and is safe after `Close` (a defect found by the test: it panicked and was answered 500).
+- **Key routes**: `GET /keys` lists the published keys; `POST /keys/rotate` and `POST /keys/{kid}/remove` answer `501 not_implemented` until session 4 wires `KeyOps`.
+- **OpenAPI**: `issuer/docs/openapi-service.yaml`; a test fails if it lists a different set of paths than the server routes.
+- **Not in this session** (session 3): `/v1/enroll`, `/v1/token`, the edge listener, enrollment redemption (the store primitives are ready and tested: `FindEnrollKeyByHash`, `UseKey`, `InsertAgent`, `BindCert`, `AgentCredentialByHash`), R-01 to R-06 end to end, T-tests, S-05.
+
+### Open items from session 2
+
+- In compose the service listener will use mTLS with a certificate from `certgen`; the port is not published in the master prompt's list (session 4 decides and records how the seed step and the tests reach it).

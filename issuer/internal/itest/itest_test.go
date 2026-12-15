@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -344,6 +345,7 @@ func TestAppServesJWKSAndOps(t *testing.T) {
 	}
 	a.SetListenOverride(app.ListenerOps, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerJWKS, "127.0.0.1:0")
+	a.SetListenOverride(app.ListenerService, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -387,9 +389,21 @@ func TestAppServesJWKSAndOps(t *testing.T) {
 	if c, _, _ := get(app.ListenerOps, "/.well-known/jwks.json"); c != 404 {
 		t.Fatalf("jwks on ops listener: %d", c)
 	}
+	// The service API answers only on the service listener (mesh mode: plain HTTP behind the sidecar).
+	if c, _, _ := get(app.ListenerService, "/internal/v1/tenants"); c != 200 {
+		t.Fatalf("service listener: %d", c)
+	}
+	for _, l := range []string{app.ListenerJWKS, app.ListenerOps} {
+		if c, _, _ := get(l, "/internal/v1/tenants"); c != 404 {
+			t.Fatalf("/internal/v1 on the %s listener: %d", l, c)
+		}
+	}
+	if c, _, _ := get(app.ListenerService, "/.well-known/jwks.json"); c != 404 {
+		t.Fatalf("jwks on the service listener: %d", c)
+	}
 	// Metrics.
 	_, _, m := get(app.ListenerOps, "/metrics")
-	for _, want := range []string{`issuer_openbao_up 1`, `issuer_keys{state="active"} 1`, `issuer_schema_version 2`, `issuer_build_info`} {
+	for _, want := range []string{`issuer_openbao_up 1`, `issuer_keys{state="active"} 1`, fmt.Sprintf("issuer_schema_version %d", store.MaxSchema), `issuer_build_info`} {
 		if !strings.Contains(m, want) {
 			t.Errorf("metrics missing %q", want)
 		}
@@ -438,6 +452,7 @@ func TestAppNotReadyWithBadOpenBaoToken(t *testing.T) {
 	}
 	a.SetListenOverride(app.ListenerOps, "127.0.0.1:0")
 	a.SetListenOverride(app.ListenerJWKS, "127.0.0.1:0")
+	a.SetListenOverride(app.ListenerService, "127.0.0.1:0")
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()

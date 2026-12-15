@@ -3,6 +3,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,11 +15,13 @@ import (
 
 	"github.com/yogzblr/jwks-issuer/issuer/internal/clock"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/config"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/events"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/jwks"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/keyring"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/obs"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/openbao"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/ops"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/service"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/store"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/token"
 	"github.com/yogzblr/jwks-issuer/issuer/internal/version"
@@ -26,8 +29,9 @@ import (
 
 // Names of the listeners, used by Addr.
 const (
-	ListenerOps  = "ops"
-	ListenerJWKS = "jwks"
+	ListenerOps     = "ops"
+	ListenerJWKS    = "jwks"
+	ListenerService = "service"
 )
 
 // App is the assembled issuer.
@@ -40,6 +44,8 @@ type App struct {
 	Ring    *keyring.Ring
 	Tokens  *token.Issuer
 	Ops     *ops.Handler
+	Service *service.Server
+	Events  *events.Recorder
 	Clock   clock.Clock
 
 	schemaOK   atomic.Bool
@@ -113,6 +119,16 @@ func New(ctx context.Context, cfg *config.Config, log *slog.Logger) (*App, error
 		return nil, err
 	}
 
+	a.Events = events.New(1024, func(ctx context.Context, typ string, payload map[string]any, at time.Time) error {
+		return store.InsertEvent(ctx, db.Pool, typ, payload, at)
+	}, a.Metrics.EventDrops.Inc, a.Clock.Now)
+	a.Service, err = service.New(service.Server{DB: db, Cfg: cfg, Clock: a.Clock, Events: a.Events, Log: log, Keys: a.Ring})
+	if err != nil {
+		a.Events.Close()
+		db.Close()
+		return nil, fmt.Errorf("service listener: %w", err)
+	}
+
 	a.Ops = ops.New(a.readinessChecks(), a.Metrics.Handler(), a.Metrics.SetReady)
 	return a, nil
 }
@@ -172,10 +188,12 @@ func (a *App) Run(ctx context.Context) error {
 		name string
 		addr string
 		h    http.Handler
+		tls  *tls.Config
 	}
 	ls := []listener{
-		{ListenerOps, cfg.OpsAddr, a.Ops},
-		{ListenerJWKS, cfg.JWKSAddr, jwks.Handler(a.Ring)},
+		{ListenerOps, cfg.OpsAddr, a.Ops, nil},
+		{ListenerJWKS, cfg.JWKSAddr, jwks.Handler(a.Ring), nil},
+		{ListenerService, cfg.ServiceAddr, a.Service.Handler(), a.Service.TLSConfig()},
 	}
 	var servers []*http.Server
 	errc := make(chan error, len(ls)+1)
@@ -193,6 +211,9 @@ func (a *App) Run(ctx context.Context) error {
 		a.mu.Lock()
 		a.addrs[l.name] = ln.Addr().String()
 		a.mu.Unlock()
+		if l.tls != nil {
+			ln = tls.NewListener(ln, l.tls)
+		}
 		srv := &http.Server{Handler: l.h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 			WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 64 << 10}
 		servers = append(servers, srv)
@@ -239,6 +260,7 @@ func (a *App) Run(ctx context.Context) error {
 		go func(s *http.Server) { defer wg.Done(); _ = s.Shutdown(sctx) }(s)
 	}
 	wg.Wait()
+	a.Events.Close()
 	a.DB.Close()
 	return runErr
 }

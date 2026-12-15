@@ -6,7 +6,7 @@ Update this file at the end of every session. Tick items only when their exit cr
 |---|---|---|---|---|---|
 | 0 | Foundations and compose skeleton | done (govulncheck skipped: database host not reachable from the sandbox) | 2026-12-15 | branch `claude/tender-einstein-aehvsv` | `make e2e-up`, `make e2e` (25 checks), `make verify`, `make licenses`, `make nginx-test` pass; see NOTES.md |
 | 1 | Issuer foundation (config, DB, OpenBao Transit, JWKS, JWT) | done (govulncheck skipped: database host not reachable) | 2026-12-15 | branch `build/issuer-track` | `make test-integration` (8 integration tests) and `make verify` pass; see NOTES.md `## Session 1 (issuer track)` |
-| 2 | Issuer service API | not started | | | |
+| 2 | Issuer service API | done | 2026-12-15 | branch `build/issuer-track` | service API, registry, enrollment keys, audit, OpenAPI; `make test-integration` and `make verify` pass; see NOTES.md `## Session 2 (issuer track)` |
 | 3 | Issuer edge listener and controls | not started | | | |
 | 4 | Issuer production readiness and image | not started | | | |
 | 5 | Agent foundation and Phase 0 SDK path-prefix check | not started | | | |
