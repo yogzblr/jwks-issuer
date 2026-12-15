@@ -293,7 +293,7 @@ Real-Piko tests use `PIKO_BIN` = a binary built from commit `5582231` (`go build
 
 ## Validation run (2026-12-15, WSL2 Ubuntu 22.04, kernel 6.6.87.2-microsoft-standard-WSL2, commit 6f11b84)
 
-Logs: `/tmp/validation/` (not committed). Piko built from `5582231` into `/tmp/validation/piko` (source tree clean). **The run is incomplete: Docker is not available in this WSL distro, so stages B and C did not run.**
+Logs: `/tmp/validation/` (not committed). Piko built from `5582231` into `/tmp/validation/piko` (source tree clean). Stages 0 and A ran first; Docker became available afterwards and stages B and C ran in a second pass (details below).
 
 Missing inputs: `docs/VALIDATE-WSL2.md` and `docs/prompts/05-validate-and-fix-prompt.md` are not in the repository (no branch has them). The run followed the prompt as pasted. The section 6 symptom table could not be updated for that reason; the symptoms below belong there once the file exists.
 
@@ -308,8 +308,12 @@ Missing inputs: `docs/VALIDATE-WSL2.md` and `docs/prompts/05-validate-and-fix-pr
 | A | `make nginx-test` | pass | ALL PASS |
 | A | `go test -race -count=3 ./...` issuer | pass | |
 | A | `go test -race -count=3 ./...` agent | **fail once**, then pass 14 more runs | see failure 3 |
-| B | `make test-integration` | **not run** | needs Docker |
-| C | `make e2e-up`, `make e2e`, `make agent-smoke`, JWT-mode agent (K-1) | **not run** | needs Docker |
+| B | `make test-integration`, run twice | pass, pass | 186 tests pass, 0 skipped (`-v`), second run needed no cleanup |
+| C | `make e2e-up` | pass on the second try | the first try failed, see failure 7 |
+| C | `make e2e` before the K-1 fix | pass | 33 checks (PROGRESS.md says 42; the script prints 33 `PASS` lines), 0 failed, 0 skipped |
+| C | `make agent-smoke` | pass | all 6 ok lines |
+| C | JWT-mode agent against compose (K-1) | **fail, then fixed** | `exiting ... Piko refused the token (401)`, Piko log `auth unknwon tenant`; after the fix: tunnel `Ready`, request through proxy port 18000 returned 200 from echo |
+| C | `make e2e` after the K-1 fix | pass | 34 checks, 0 failed |
 
 ### Failures
 
@@ -320,14 +324,23 @@ Missing inputs: `docs/VALIDATE-WSL2.md` and `docs/prompts/05-validate-and-fix-pr
 5. **govulncheck, standard library:** the pinned `go 1.25.5` and the local 1.26.6 both predate fixes (1.26.9 to 1.26.12). Not changed (K-2 rule). Decision for the person: move the toolchain pin and the Dockerfiles together.
 6. **govulncheck, module `golang.org/x/net` v0.57.0 in `agent`** (GO-2026-7051, reachable). Fixed in v0.64.0, but that version requires `go 1.26.0`, so `go get` raises the `go` directive from 1.25.5. Reverted; deciding this means changing the pinned toolchain, which is the person's call. `issuer` and `test/e2e` are clean with Go 1.26.12. `staticcheck` built with Go 1.26 cannot analyse under Go 1.27.0, so `make verify` cannot run under 1.27.0 until staticcheck is rebuilt.
 
+7. **`make e2e-up` first try: `failed to solve: image "docker.io/piko-compose/piko:5582231": already exists`.** Class: environment (Docker 29 with the containerd image store and Ubuntu's `docker-compose-v2` 2.40.3: `piko-k8`, `piko-agent` and `piko-static` build the same tag in parallel). The second `make e2e-up` passed. Not fixed in code; may recur on a clean machine. Add to the section 6 table.
+8. **`docker` credential helper**: `~/.docker/config.json` named `desktop.exe`, which cannot run here (`exec format error`), so pulls failed. The daemon is a native Engine in WSL. Replaced the file by `{}` (backup `~/.docker/config.json.bak-validation`). Environment. Also needed `apt install docker-compose-v2` (the CLI had only Compose 1.29). `docker buildx` is not installed.
+9. **K-1 confirmed and fixed** (defect in the compose and Helm configs). Symptom: the real agent in JWT mode exits 78, `Piko refused the token (401)`. Root cause: `upstream.auth` only covers the default tenant; the agent always sends `x-piko-tenant-id: piko-jwt`. Fix: `upstream.tenants: [{id: piko-jwt, auth: ...}]` in `deploy/compose/piko/server-k8.yaml`, `server-agent.yaml`, `issuer/deploy/piko/values-auth-k8.yaml` and `values-auth-agent.yaml`; `proxy` still has no auth (D-14), per-cluster audience kept. The `config/` and `docs/design/` texts did not show the old form (the PDFs were not searched or regenerated; see `docs/design/DIVERGENCES.md`). Regression test: `deploy/compose/scripts/check.sh` now starts the Piko agent with `--connect.tenant-id piko-jwt` (it failed with 502 before the fix, passes after). Security note: with `upstream.tenants` and no `upstream.auth` Piko has no open default tenant, verified: an agent without a token is refused, with or without the tenant id; new check "an agent with the tenant id but no token is refused". The old check "piko-k8 accepted the issued JWT" sent no tenant id, which the real agent never does, and Piko now refuses it; that is why that check now sends `--connect.tenant-id piko-jwt` (it checks the path the real agent uses).
+
+### K-3 images pinned by tag only (not changed)
+
+`issuer/Dockerfile`: `golang:1.25.5` (`sha256:8bbd14091f2c...`); the runtime image is already pinned by digest. `agent/Dockerfile` and `test/e2e/Dockerfile`: `golang:1.25.5-alpine3.22` (`sha256:3587db7cc965...`); `test/e2e/Dockerfile` also `alpine:3.22` (`sha256:49340b346798...`); the agent final stage is `scratch`. `deploy/compose/.env.example`: `postgres:18.7-alpine` (`sha256:160c9d77c84f...`), `flyway/flyway:11.20.3-alpine` (`sha256:07f65a04ac51...`), `openbao/openbao:2.7.3` (`sha256:ba4b133eb958...`), `nginx:1.27.5-alpine` (`sha256:65645c7bb6a0...`). Full digests: the local pull on this machine, `/tmp/validation/K3-digests.txt`. Obtained with `docker pull` and `RepoDigests`, since `buildx imagetools` is not installed.
+
 ### Skipped
 
-All 71 issuer skips are `SKIPPED: integration environment not set` (expected until stage B). Stage B, stage C and K-1 (Piko `upstream.tenants`, unconfirmed against the real stack) were not run.
+All 71 issuer skips in stage A are `SKIPPED: integration environment not set`; in stage B there are none. Not run: `make verify` after the K-1 change (only YAML and `check.sh` changed; its govulncheck step still fails on the open toolchain item), `make e2e-down` was run at the very end.
 
 ### Open items
 
-- Enable Docker in WSL, then rerun stages B and C and K-1 from the start. K-1's config change is not made because it is unconfirmed.
+- Run `make verify` once the toolchain decision is made (its govulncheck step fails today).
 - Toolchain bump decision (items 5 and 6); agent `x/net` bump follows from it.
 - P-06 residual race (item 3).
-- K-3 (base images pinned by tag only): not inspected, needs Docker (`docker buildx imagetools inspect`).
+- K-3: images listed above, pinning is the person's decision.
+- The `agent` tests run time-based P-06 under load; a retry of the full `-count=3` agent run in a loaded CI may fail again (item 3).
 - `docs/VALIDATE-WSL2.md` and prompt 05 missing from the repository.
