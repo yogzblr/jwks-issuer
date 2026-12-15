@@ -1,0 +1,7 @@
+# Overlay used by `make test-integration`: publishes PostgreSQL and OpenBao on 127.0.0.1 so the Go
+# integration tests running on the host can reach them. Not used by `make e2e-up` (nothing else is published).
+services:
+  postgres:
+    ports: ["127.0.0.1:15432:5432"]
+  openbao:
+    ports: ["127.0.0.1:18200:8200"]

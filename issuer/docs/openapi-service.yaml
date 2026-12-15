@@ -1,0 +1,215 @@
+openapi: 3.0.3
+info:
+  title: piko-issuer service API
+  version: "1.0"
+  description: |
+    Internal API of the Piko JWT issuer, served on the `service` listener (default :8443) under `/internal/v1`.
+    Callers are the internal enrollment services, the certificate-issuing pipeline and admin tooling.
+
+    **Authentication.** `SERVICE_AUTH=mesh`: the Istio sidecar authenticates the caller and the AuthorizationPolicy decides
+    which workload reaches which path; the application grants every scope to what reaches it. `SERVICE_AUTH=mtls`: the
+    issuer requires a client certificate signed by `SERVICE_CLIENT_CA_FILE` and maps its CN or SAN to scopes through
+    `SERVICE_CLIENTS_FILE` (reloaded without a restart).
+
+    **Scopes.** `admin`, `enroll-admin`, `cert-registry`. Each operation lists the scopes that may call it.
+    A caller without the scope gets `403 {"error":"forbidden"}`.
+
+    **Every response** is `application/json` with `Cache-Control: no-store`. Errors are `{"error":"<code>","message":"<text>"}`.
+    Every change writes an audit row in the same transaction; if that fails the change is not made and the answer is
+    `503 audit_unavailable`.
+servers:
+  - url: https://issuer.piko.svc:8443/internal/v1
+tags:
+  - name: tenants
+  - name: endpoints
+  - name: agents
+  - name: enrollment-tokens
+  - name: client-certs
+  - name: keys
+  - name: audit
+paths:
+  /tenants:
+    post:
+      tags: [tenants]
+      summary: Create a tenant
+      x-scopes: [admin]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/TenantCreate' } } } }
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Tenant' } } } }
+        "400": { $ref: '#/components/responses/Error' }
+        "409": { description: Tenant id exists, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    get:
+      tags: [tenants]
+      summary: List tenants
+      x-scopes: [admin]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { type: object, properties: { tenants: { type: array, items: { $ref: '#/components/schemas/Tenant' } } } } } } }
+  /tenants/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get:
+      tags: [tenants]
+      x-scopes: [admin]
+      summary: Read a tenant
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Tenant' } } } }, "404": { $ref: '#/components/responses/Error' } }
+    patch:
+      tags: [tenants]
+      x-scopes: [admin]
+      summary: Change status, name or default endpoint policy
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, additionalProperties: false, properties: {
+          status: { type: string, enum: [active, disabled, revoked] }, name: { type: string }, default_endpoints: { type: array, items: { type: string } } } } } }
+      responses: { "200": { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Tenant' } } } }, "400": { $ref: '#/components/responses/Error' }, "404": { $ref: '#/components/responses/Error' } }
+  /tenants/{id}/revoke-all:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [tenants]
+      x-scopes: [admin]
+      summary: Revoke the tenant, all its endpoints and enrollment keys, and disable all its agents
+      description: Registry rows are the certificate pipeline's and are left alone. Tokens already issued live at most one token lifetime.
+      responses: { "200": { description: Counts of what changed }, "404": { $ref: '#/components/responses/Error' } }
+  /endpoints:
+    post:
+      tags: [endpoints]
+      x-scopes: [admin]
+      summary: Create an endpoint (one tenant, one cluster)
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [id, tenant_id, cluster], properties: {
+        id: { type: string }, tenant_id: { type: string }, cluster: { type: string, description: must be one of CLUSTERS }, shared: { type: boolean, default: false } } } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/Endpoint' } } } }, "400": { $ref: '#/components/responses/Error' }, "404": { description: Unknown tenant }, "409": { description: Endpoint id exists } }
+    get:
+      tags: [endpoints]
+      x-scopes: [admin]
+      summary: List endpoints (optional tenant_id filter)
+      parameters: [{ name: tenant_id, in: query, schema: { type: string } }]
+      responses: { "200": { description: OK } }
+  /endpoints/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [endpoints], x-scopes: [admin], summary: Read an endpoint, responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/Error' } } }
+    patch:
+      tags: [endpoints]
+      x-scopes: [admin]
+      summary: Change status (active, revoked) or shared
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: { status: { type: string, enum: [active, revoked] }, shared: { type: boolean } } } } } }
+      responses: { "200": { description: OK }, "400": { $ref: '#/components/responses/Error' }, "404": { $ref: '#/components/responses/Error' } }
+  /agents:
+    get: { tags: [agents], x-scopes: [admin], summary: List agents (optional tenant_id), parameters: [{ name: tenant_id, in: query, schema: { type: string } }], responses: { "200": { description: OK } } }
+  /agents/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [agents], x-scopes: [admin], summary: Read an agent (never returns the credential), responses: { "200": { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Agent' } } } }, "404": { $ref: '#/components/responses/Error' } } }
+    patch:
+      tags: [agents]
+      x-scopes: [admin]
+      summary: Enable or disable an agent
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [status], properties: { status: { type: string, enum: [active, disabled] } } } } } }
+      responses: { "200": { description: OK }, "400": { $ref: '#/components/responses/Error' }, "404": { $ref: '#/components/responses/Error' } }
+  /agents/{id}/endpoints:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    put:
+      tags: [agents]
+      x-scopes: [admin]
+      summary: Replace the agent's assigned endpoints
+      description: Each endpoint must exist, belong to the agent's tenant and be active, and must not be assigned to another agent unless it is `shared`.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, required: [endpoints], properties: { endpoints: { type: array, items: { type: string } } } } } } }
+      responses: { "200": { description: OK }, "400": { description: endpoint_unknown, endpoint_tenant_mismatch or endpoint_revoked }, "404": { $ref: '#/components/responses/Error' }, "409": { description: endpoint_conflict } }
+  /agents/{id}/rotate-credential:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [agents]
+      x-scopes: [admin]
+      summary: Issue a new credential; the previous one stays valid for CREDENTIAL_GRACE
+      description: The new credential (`pkc_...`) is in this response only.
+      responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/Error' }, "409": { description: no_credential } }
+  /agents/{id}/reset-enrollment:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    post:
+      tags: [agents]
+      x-scopes: [admin]
+      summary: Remove the agent, its credential, certificate binding and assignments so the same certificate can enroll again
+      description: For a lost volume of a `single` agent. Audited. The old credential is refused afterwards; tokens already issued live at most one token lifetime.
+      responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/Error' } }
+  /enrollment-tokens:
+    post:
+      tags: [enrollment-tokens]
+      x-scopes: [enroll-admin, admin]
+      summary: Create an enrollment key
+      description: |
+        `kind: single` (default) is used once. `kind: tenant` is reusable up to `max_uses` (at most ENROLLMENT_KEY_MAX_USES) and needs
+        `ENROLLMENT_MODES` to include `tenant`. `ttl` defaults to ENROLLMENT_TOKEN_TTL; above ENROLLMENT_TOKEN_MAX_TTL the answer is 400
+        (never capped). The key (`pke_...`) is in this response only; it is stored as a SHA-256 hash.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/EnrollmentTokenCreate' } } } }
+      responses: { "201": { description: Created (includes `token` once) }, "400": { $ref: '#/components/responses/Error' }, "404": { description: Unknown tenant }, "409": { description: tenant_not_active or agent_exists } }
+    get:
+      tags: [enrollment-tokens]
+      x-scopes: [enroll-admin, admin]
+      summary: List metadata (never the key or its hash)
+      parameters: [{ name: tenant_id, in: query, schema: { type: string } }, { name: status, in: query, schema: { type: string, enum: [active, used, revoked] } }]
+      responses: { "200": { description: OK } }
+  /enrollment-tokens/{id}:
+    parameters: [{ $ref: '#/components/parameters/id' }]
+    get: { tags: [enrollment-tokens], x-scopes: [enroll-admin, admin], summary: Read metadata, responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/Error' } } }
+    delete: { tags: [enrollment-tokens], x-scopes: [enroll-admin, admin], summary: Revoke a key, responses: { "200": { description: The key metadata with status revoked (a used key is returned unchanged) }, "404": { $ref: '#/components/responses/Error' } } }
+  /client-certs:
+    post:
+      tags: [client-certs]
+      x-scopes: [cert-registry]
+      summary: Register a client certificate
+      description: |
+        `issuer_id` is the hex AuthorityKeyId of the leaf (fallback: SHA-256 of the raw issuer DN) and `serial` the serial as hex;
+        both are normalised (lowercase, serial as minimal big-endian bytes) and must equal what the issuer computes from the
+        parsed certificate. The tenant comes from this row, never from the certificate subject (D-15). The registry is read at
+        enrollment only, never at token refresh.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/ClientCertCreate' } } } }
+      responses: { "201": { description: Created, content: { application/json: { schema: { $ref: '#/components/schemas/ClientCert' } } } }, "400": { $ref: '#/components/responses/Error' }, "404": { description: Unknown tenant }, "409": { description: Already registered } }
+  /client-certs/{issuer_id}/{serial}:
+    parameters: [{ name: issuer_id, in: path, required: true, schema: { type: string } }, { name: serial, in: path, required: true, schema: { type: string } }]
+    get: { tags: [client-certs], x-scopes: [cert-registry, admin], summary: Read a row, responses: { "200": { description: OK }, "404": { $ref: '#/components/responses/Error' } } }
+    patch:
+      tags: [client-certs]
+      x-scopes: [cert-registry]
+      summary: Change status, tenant, agent_kind, endpoints or not_after (no delete)
+      description: |
+        Setting `status` to `disabled` or `revoked`, or moving the row to another tenant, disables the agent bound to the
+        certificate in the same transaction and writes an audit row; tokens already issued stay valid for at most one token
+        lifetime. Setting the status back to `active` does not re-enable the agent. `endpoints: null` means the tenant's
+        default policy. Revocation of the certificate itself is the OCSP service's job; the pipeline calls both.
+      requestBody: { required: true, content: { application/json: { schema: { type: object, additionalProperties: false, properties: {
+        status: { type: string, enum: [active, disabled, revoked] }, tenant_id: { type: string }, agent_kind: { type: string, enum: [single, replicated] },
+        endpoints: { type: array, nullable: true, items: { type: string } }, not_after: { type: string, format: date-time } } } } } }
+      responses: { "200": { description: OK }, "400": { $ref: '#/components/responses/Error' }, "404": { $ref: '#/components/responses/Error' } }
+  /keys:
+    get: { tags: [keys], x-scopes: [admin], summary: Published signing keys and their lifecycle state, responses: { "200": { description: OK } } }
+  /keys/rotate:
+    post: { tags: [keys], x-scopes: [admin], summary: Rotate the signing key now, responses: { "200": { description: OK }, "501": { description: Not available } } }
+  /keys/{kid}/remove:
+    post:
+      tags: [keys]
+      x-scopes: [admin]
+      summary: Emergency removal of a key (the response warns about live tunnels)
+      parameters: [{ name: kid, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: OK }, "501": { description: Not available } }
+  /audit:
+    get:
+      tags: [audit]
+      x-scopes: [admin]
+      summary: Audit rows, oldest first
+      parameters: [{ name: since, in: query, schema: { type: string, format: date-time }, description: default 24 hours ago }, { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 1000, default: 200 } }]
+      responses: { "200": { description: OK } }
+components:
+  parameters:
+    id: { name: id, in: path, required: true, schema: { type: string } }
+  responses:
+    Error: { description: Error, content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error: { type: object, required: [error, message], properties: { error: { type: string }, message: { type: string } } }
+    TenantCreate: { type: object, additionalProperties: false, required: [id], properties: { id: { type: string, pattern: '^[a-z0-9][a-z0-9_-]{0,62}$' }, name: { type: string }, default_endpoints: { type: array, items: { type: string } } } }
+    Tenant: { type: object, properties: { id: { type: string }, name: { type: string }, status: { type: string, enum: [active, disabled, revoked] }, default_endpoints: { type: array, items: { type: string } }, created_at: { type: string, format: date-time }, updated_at: { type: string, format: date-time } } }
+    Endpoint: { type: object, properties: { id: { type: string }, tenant_id: { type: string }, cluster: { type: string }, status: { type: string, enum: [active, revoked] }, shared: { type: boolean } } }
+    Agent: { type: object, properties: { id: { type: string }, tenant_id: { type: string }, status: { type: string, enum: [active, disabled] }, agent_kind: { type: string, enum: [single, replicated] }, has_credential: { type: boolean }, endpoints: { type: array, items: { type: string } }, cert_issuer_id: { type: string }, cert_serial: { type: string } } }
+    EnrollmentTokenCreate: { type: object, additionalProperties: false, required: [tenant_id, cluster], properties: {
+      kind: { type: string, enum: [single, tenant], default: single }, tenant_id: { type: string }, cluster: { type: string },
+      agent_id: { type: string, description: single keys only; a canonical lowercase UUID v4 or v7 }, endpoints: { type: array, items: { type: string }, description: single keys only },
+      ttl: { type: string, example: 48h }, max_uses: { type: integer, description: required for tenant keys }, source_cidrs: { type: array, items: { type: string } } } }
+    ClientCertCreate: { type: object, additionalProperties: false, required: [issuer_id, serial, tenant_id, not_after], properties: {
+      issuer_id: { type: string }, serial: { type: string }, tenant_id: { type: string }, agent_kind: { type: string, enum: [single, replicated], default: single },
+      endpoints: { type: array, nullable: true, items: { type: string } }, not_after: { type: string, format: date-time } } }
+    ClientCert: { type: object, properties: { issuer_id: { type: string }, serial: { type: string }, tenant_id: { type: string }, agent_kind: { type: string }, endpoints: { type: array, nullable: true, items: { type: string } }, status: { type: string, enum: [active, disabled, revoked] }, not_after: { type: string, format: date-time }, created_by: { type: string } } }

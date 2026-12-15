@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -182,6 +183,35 @@ func main() {
 			CertFile:  s.name + ".pem", KeyFile: s.name + ".key", CA: s.ca,
 			NotAfter: cert.NotAfter.UTC().Format(time.RFC3339),
 		})
+	}
+	// Service API PKI (mTLS on the issuer's service listener): its own CA, the issuer's server certificate and one client
+	// certificate per scope. service-clients.json is the issuer's SERVICE_CLIENTS_FILE.
+	svc, err := newCA(*out, "Piko Service CA")
+	if err != nil {
+		fatal(err)
+	}
+	if _, err := svc.issue(&x509.Certificate{
+		SerialNumber: serial(), Subject: pkix.Name{CommonName: "issuer"}, DNSNames: []string{"localhost", "issuer"}, IPAddresses: []net.IP{net.ParseIP("127.0.0.1")},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, "issuer-service"); err != nil {
+		fatal(err)
+	}
+	for _, n := range []string{"svc-admin", "svc-enroll", "svc-registry"} {
+		if _, err := svc.issue(&x509.Certificate{
+			SerialNumber: serial(), Subject: pkix.Name{CommonName: n}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
+			KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		}, n); err != nil {
+			fatal(err)
+		}
+	}
+	clients := `{"clients":[
+  {"name":"admin-tool","cn":"svc-admin","scopes":["admin"]},
+  {"name":"enrollment-service","cn":"svc-enroll","scopes":["enroll-admin"]},
+  {"name":"cert-pipeline","cn":"svc-registry","scopes":["cert-registry"]}]}
+`
+	if err := os.WriteFile(filepath.Join(*out, "service-clients.json"), []byte(clients), 0o644); err != nil {
+		fatal(err)
 	}
 	b, _ := json.MarshalIndent(infos, "", "  ")
 	if err := os.WriteFile(filepath.Join(*out, "agents.json"), b, 0o644); err != nil {
