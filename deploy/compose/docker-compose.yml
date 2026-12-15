@@ -1,0 +1,200 @@
+# Compose test stack for the Piko JWT design. See docs/prompts/00-master-build-prompt.md section 3.
+# Test-only settings (short token TTL, 10 s JWKS cache, low rate limits) differ from production;
+# every difference is recorded in docs/NOTES.md. Only 127.0.0.1 ports are published.
+name: piko-e2e
+
+x-piko-build: &piko-build
+  context: ./.generated/piko-src          # Piko at 5582231, prepared by scripts/prepare-piko.sh
+  dockerfile: build/Dockerfile            # Piko's own Dockerfile, unmodified
+  args: { version: "5582231" }
+
+x-nginx: &nginx
+  image: ${NGINX_IMAGE:-nginx:1.27.5-alpine}
+  restart: "no"
+
+# Static addresses for the services NGINX names in upstream blocks: NGINX resolves upstream host names once, at start,
+# so a restarted container must come back on the same address (as the static node IPs of production do).
+networks:
+  piko-net:
+    ipam:
+      config: [{ subnet: 172.30.77.0/24 }]
+
+volumes:
+  postgres-data:
+  openbao-data:
+  openbao-admin:     # unseal key and root token: test only, never mounted into the issuer
+  openbao-tokens:    # periodic tokens for the issuer and for rotation, read through *_FILE
+
+services:
+  certgen:
+    build: { context: ../../test/e2e, args: { PROG: certgen } }
+    image: piko-compose/certgen:dev
+    user: root
+    command: ["-out", "/out"]
+    volumes: ["./.generated/certs:/out"]
+    networks: [piko-net]
+    restart: "no"
+
+  postgres:
+    image: ${POSTGRES_IMAGE:-postgres:18.7-alpine}
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/up.sh}
+      MIGRATE_PASSWORD: ${MIGRATE_PASSWORD:?}
+      RUNTIME_PASSWORD: ${RUNTIME_PASSWORD:?}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/01-roles.sh:/docker-entrypoint-initdb.d/01-roles.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U piko_migrate -d piko_issuer"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks: [piko-net]
+
+  flyway:
+    image: ${FLYWAY_IMAGE:-flyway/flyway:11.20.3-alpine}
+    command: ["-url=jdbc:postgresql://postgres:5432/piko_issuer", "-user=piko_migrate", "-locations=filesystem:/flyway/sql", "-connectRetries=30", "migrate"]
+    environment:
+      FLYWAY_PASSWORD: ${MIGRATE_PASSWORD:?}
+    volumes: ["../../issuer/migrations:/flyway/sql:ro"]
+    depends_on: { postgres: { condition: service_healthy } }
+    networks: [piko-net]
+    restart: "no"
+
+  openbao:
+    image: ${OPENBAO_IMAGE:-openbao/openbao:2.7.3}
+    entrypoint: ["/bin/sh", "/entrypoint.sh"]
+    volumes:
+      - ./openbao/entrypoint.sh:/entrypoint.sh:ro
+      - ./openbao/config.hcl:/openbao/config/config.hcl:ro
+      - openbao-data:/openbao/file
+      - openbao-admin:/admin:ro
+    healthcheck:   # 200 only when initialized, unsealed and active
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8200/v1/sys/health >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+      start_period: 5s
+    networks: [piko-net]
+
+  openbao-init:
+    image: ${OPENBAO_IMAGE:-openbao/openbao:2.7.3}
+    user: root
+    entrypoint: ["/bin/sh", "/init.sh"]
+    volumes:
+      - ./openbao/init.sh:/init.sh:ro
+      - ../../issuer/deploy/openbao:/policies:ro
+      - openbao-admin:/admin
+      - openbao-tokens:/tokens
+    depends_on: { openbao: { condition: service_started } }
+    networks: [piko-net]
+    restart: "no"
+
+  piko-k8:
+    build: *piko-build
+    image: piko-compose/piko:5582231
+    command: ["server", "--config.path", "/etc/piko/server.yaml"]
+    volumes: ["./piko/server-k8.yaml:/etc/piko/server.yaml:ro"]
+    ports: ["127.0.0.1:18000:8000"]      # proxy port, test only; no token auth in phase 1 (D-14)
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/health >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      piko-net: { ipv4_address: 172.30.77.12 }
+
+  piko-agent:
+    build: *piko-build
+    image: piko-compose/piko:5582231
+    command: ["server", "--config.path", "/etc/piko/server.yaml"]
+    volumes: ["./piko/server-agent.yaml:/etc/piko/server.yaml:ro"]
+    ports: ["127.0.0.1:18010:8000"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8002/health >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    networks:
+      piko-net: { ipv4_address: 172.30.77.13 }
+
+  ocsp-stub:
+    build: { context: ../../test/e2e, args: { PROG: ocsp-stub } }
+    image: piko-compose/ocsp-stub:dev
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      piko-net: { ipv4_address: 172.30.77.11 }
+
+  echo:
+    build: { context: ../../test/e2e, args: { PROG: echo } }
+    image: piko-compose/echo:dev
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9000/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks: [piko-net]
+
+  forward-proxy:
+    profiles: [proxy]
+    build: { context: ../../test/e2e, args: { PROG: forward-proxy } }
+    image: piko-compose/forward-proxy:dev
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3128/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks: [piko-net]
+
+  gateway-sim:
+    <<: *nginx
+    volumes:
+      - ./nginx/gateway-sim.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/gateway-proxy.inc:/etc/nginx/gateway-proxy.inc:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      piko-net: { ipv4_address: 172.30.77.10 }
+
+  edge:                      # the REAL config/nginx/piko-edge.conf, rendered by scripts/render-edge.sh
+    <<: *nginx
+    volumes:
+      - ./.generated/edge/conf.d:/etc/nginx/conf.d:ro
+      - ./.generated/edge/snippets:/etc/nginx/snippets:ro
+    depends_on:
+      gateway-sim: { condition: service_healthy }
+      piko-k8: { condition: service_healthy }
+      piko-agent: { condition: service_healthy }
+      ocsp-stub: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8082/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      piko-net: { ipv4_address: 172.30.77.30 }
+
+  lb:
+    <<: *nginx
+    volumes:
+      - ./nginx/lb.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./.generated/certs:/certs:ro
+    ports: ["127.0.0.1:18443:8443"]
+    depends_on:
+      edge: { condition: service_healthy }
+      certgen: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8090/healthz >/dev/null"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+    networks:
+      piko-net: { ipv4_address: 172.30.77.31 }

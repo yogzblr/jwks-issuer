@@ -57,6 +57,16 @@ func serial() *big.Int {
 	return new(big.Int).SetBytes(b)
 }
 
+// serialHex formats a serial the way nginx's $ssl_client_serial does: uppercase hex of the
+// DER integer bytes, so always an even number of digits (a leading zero is kept).
+func serialHex(n *big.Int) string {
+	h := strings.ToUpper(n.Text(16))
+	if len(h)%2 == 1 {
+		h = "0" + h
+	}
+	return h
+}
+
 func writePEM(path, typ string, der []byte, mode os.FileMode) error {
 	return os.WriteFile(path, pem.EncodeToMemory(&pem.Block{Type: typ, Bytes: der}), mode)
 }
@@ -166,7 +176,7 @@ func main() {
 		}
 		infos = append(infos, AgentInfo{
 			Name: s.name, Tenant: s.tenant, AgentKind: s.kind, Registered: s.registered,
-			Serial:    strings.ToUpper(cert.SerialNumber.Text(16)),
+			Serial:    serialHex(cert.SerialNumber),
 			IssuerDN:  cert.Issuer.String(),
 			SubjectDN: cert.Subject.String(),
 			CertFile:  s.name + ".pem", KeyFile: s.name + ".key", CA: s.ca,

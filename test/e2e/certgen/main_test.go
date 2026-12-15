@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -49,5 +50,13 @@ func TestCAsAndLeaves(t *testing.T) {
 	poolO.AddCert(o.cert)
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: poolO, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err == nil {
 		t.Fatal("must not verify against the other CA")
+	}
+}
+
+func TestSerialHexIsEvenLengthUppercase(t *testing.T) {
+	for in, want := range map[int64]string{1: "01", 255: "FF", 256: "0100", 0xABC: "0ABC"} {
+		if got := serialHex(big.NewInt(in)); got != want {
+			t.Fatalf("%d: got %s want %s", in, got, want)
+		}
 	}
 }

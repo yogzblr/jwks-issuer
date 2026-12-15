@@ -1,0 +1,19 @@
+# Piko server for cluster "k8" (compose test). NO proxy.auth in phase 1 (decision D-14).
+# cache_ttl is 10s here so key rotation can be tested; production uses 10m.
+cluster:
+  node_id_prefix: k8-
+proxy:
+  bind_addr: ":8000"
+upstream:
+  bind_addr: ":8001"
+  auth:
+    issuer: https://issuer.piko.test
+    audience: piko-k8
+    jwks:
+      endpoint: http://issuer:8081/.well-known/jwks.json
+      cache_ttl: 10s
+      timeout: 5s
+admin:
+  bind_addr: ":8002"
+log:
+  level: info

@@ -4,7 +4,7 @@ Update this file at the end of every session. Tick items only when their exit cr
 
 | Session | Scope | Status | Date | Branch or commit | Notes |
 |---|---|---|---|---|---|
-| 0 | Foundations and compose skeleton | not started | | | |
+| 0 | Foundations and compose skeleton | done (govulncheck skipped: database host not reachable from the sandbox) | 2026-12-15 | branch `claude/tender-einstein-aehvsv` | `make e2e-up`, `make e2e` (25 checks), `make verify`, `make licenses`, `make nginx-test` pass; see NOTES.md |
 | 1 | Issuer foundation (config, DB, OpenBao Transit, JWKS, JWT) | not started | | | |
 | 2 | Issuer service API | not started | | | |
 | 3 | Issuer edge listener and controls | not started | | | |
