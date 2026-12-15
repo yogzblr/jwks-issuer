@@ -4,6 +4,7 @@ package app
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -42,10 +43,11 @@ type Deps struct {
 	Client   *tokenclient.Client
 	Store    credstore.Store
 	Cert     *tlsreload.CertSource // nil when mTLS is off
+	TLS      *tls.Config           // shared by the token calls and Piko
 	FirstTok *tokenclient.Token    // set when enrollment just returned a usable token
 }
 
-// RunFunc is the tunnel phase, supplied by main (session 6). A nil RunFunc exits after start-up.
+// RunFunc is the tunnel phase. A nil RunFunc means RunTunnel; tests pass their own.
 type RunFunc func(ctx context.Context, d *Deps) error
 
 // Run executes the agent and returns the exit code.
@@ -95,6 +97,7 @@ func start(ctx context.Context, cfg *config.Config, env Env, log *slog.Logger, r
 	if err != nil {
 		return exit.Configf("%v", err)
 	}
+	d.TLS = tlsCfg
 	tokenURL, err := url.Parse(cfg.TokenURL)
 	if err != nil {
 		return exit.Configf("--token-url: not a valid URL")
@@ -131,7 +134,7 @@ func start(ctx context.Context, cfg *config.Config, env Env, log *slog.Logger, r
 		return nil
 	}
 	if run == nil {
-		return exit.Fatalf("the tunnel is not available in this build")
+		run = RunTunnel
 	}
 	return run(ctx, d)
 }
