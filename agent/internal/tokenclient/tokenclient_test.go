@@ -51,25 +51,54 @@ func TestPaths(t *testing.T) {
 	}
 }
 
-// P-34: informational headers only; never X-Client-* or X-Piko-Cluster; the secret is only in Authorization.
+// P-34: the agent never sends X-Piko-Tenant-Id (the --tenant-id value is the Piko selector, not the
+// customer tenant), X-Client-* or X-Piko-Cluster; only X-Piko-Endpoint-Id is informational; the secret
+// is only in Authorization. Checked on both /v1/token and /v1/enroll.
 func TestHeaders(t *testing.T) {
 	f := fakebackend.New(t)
 	f.AddCredential("pkc_good")
 	c := newClient(t, f, "/proxy/k8", "pkc_good")
+	f.AddEnrollKey("pke_one")
 	if _, err := c.Mint(ctx); err != nil {
 		t.Fatal(err)
 	}
-	h := f.Requests()[0].Header
-	if h.Get("X-Piko-Tenant-Id") != "piko-jwt" || h.Get("X-Piko-Endpoint-Id") != "orders-api" {
-		t.Fatalf("informational headers: %v", h)
+	if _, err := c.Enroll(ctx, "pke_one", "123e4567-e89b-42d3-a456-426614174000"); err != nil {
+		t.Fatal(err)
 	}
-	if h.Get("Authorization") != "Bearer pkc_good" {
-		t.Fatal("authorization header")
+	for i, r := range f.Requests() {
+		h := r.Header
+		if h.Get("X-Piko-Endpoint-Id") != "orders-api" {
+			t.Fatalf("request %d: endpoint header: %v", i, h)
+		}
+		if i == 0 && h.Get("Authorization") != "Bearer pkc_good" {
+			t.Fatal("authorization header")
+		}
+		for k := range h {
+			lk := strings.ToLower(k)
+			if lk == "x-piko-tenant-id" || strings.HasPrefix(lk, "x-client-") || strings.HasPrefix(lk, "x-lb-") || lk == "x-piko-cluster" {
+				t.Fatalf("request %d (%s): forbidden header sent: %s", i, r.Path, k)
+			}
+		}
 	}
-	for k := range h {
-		lk := strings.ToLower(k)
-		if strings.HasPrefix(lk, "x-client-") || strings.HasPrefix(lk, "x-lb-") || lk == "x-piko-cluster" {
-			t.Fatalf("forbidden header sent: %s", k)
+}
+
+// K-4: the real issuer compares a present X-Piko-Tenant-Id with the agent's real (registry) tenant.
+// The agent is configured with the Piko selector (--tenant-id piko-jwt) and its real tenant is
+// payments: enrollment never compared the header, so the first token worked and the first renewal
+// was refused. The client must therefore never send the header.
+func TestRenewalWithPikoSelectorConfigured(t *testing.T) {
+	f := fakebackend.New(t)
+	f.RealTenant = "payments"
+	f.AddEnrollKey("pke_one")
+	c := newClient(t, f, "/proxy/k8", "")
+	res, err := c.Enroll(ctx, "pke_one", "123e4567-e89b-42d3-a456-426614174000")
+	if err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	c.Creds = StaticCredentials{res.Credential}
+	for i := 1; i <= 2; i++ {
+		if _, err := c.Mint(ctx); err != nil {
+			t.Fatalf("renewal %d: %v", i, err)
 		}
 	}
 }
