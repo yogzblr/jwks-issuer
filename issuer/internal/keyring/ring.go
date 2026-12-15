@@ -382,11 +382,11 @@ func coords(pub *ecdsa.PublicKey) (x, y string, err error) {
 	if pub == nil || pub.Curve.Params().Name != "P-256" {
 		return "", "", errors.New("not a P-256 key")
 	}
-	xb := make([]byte, 32)
-	yb := make([]byte, 32)
-	pub.X.FillBytes(xb)
-	pub.Y.FillBytes(yb)
-	return base64.RawURLEncoding.EncodeToString(xb), base64.RawURLEncoding.EncodeToString(yb), nil
+	raw, err := pub.Bytes() // uncompressed point: 0x04 || X || Y, 32 bytes each
+	if err != nil || len(raw) != 65 {
+		return "", "", errors.New("not a valid P-256 key")
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[1:33]), base64.RawURLEncoding.EncodeToString(raw[33:]), nil
 }
 
 // Thumbprint is the RFC 7638 JWK thumbprint (SHA-256, base64url without padding) of an EC P-256 key.

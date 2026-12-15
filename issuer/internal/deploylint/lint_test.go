@@ -41,23 +41,46 @@ func dig(m map[string]any, keys ...string) (any, bool) {
 	return cur, true
 }
 
+// tenantAuth returns the auth block of the Piko tenant "piko-jwt": the agent always sends x-piko-tenant-id: piko-jwt and
+// Piko at 5582231 refuses a non-empty tenant id that is not listed under upstream.tenants (K-1).
+func tenantAuth(m map[string]any) (map[string]any, bool) {
+	ts, _ := dig(m, "upstream", "tenants")
+	list, _ := ts.([]any)
+	for _, e := range list {
+		em, _ := e.(map[string]any)
+		if em["id"] == "piko-jwt" {
+			a, ok := em["auth"].(map[string]any)
+			return a, ok
+		}
+	}
+	return nil, false
+}
+
 // authProblems applies the rules of prompt 3 section 10 to one Piko server configuration.
 func authProblems(m map[string]any, wantAudience string) []string {
 	var out []string
+	a, ok := tenantAuth(m)
+	if !ok {
+		out = append(out, "upstream.tenants has no tenant piko-jwt with an auth block (the agent's tenant id would be refused: unknown tenant)")
+		a = map[string]any{}
+	}
+	if _, has := dig(m, "upstream", "auth"); has {
+		out = append(out, "upstream.auth (default tenant) is set; the JWT rules belong under upstream.tenants[piko-jwt].auth")
+	}
 	for _, k := range []string{"issuer", "audience"} {
-		if v, ok := dig(m, "upstream", "auth", k); !ok || v == "" || v == nil {
-			out = append(out, "upstream.auth."+k+" is missing")
+		if v, ok := dig(a, k); !ok || v == "" || v == nil {
+			out = append(out, "tenant auth."+k+" is missing")
 		}
 	}
 	for _, k := range []string{"endpoint", "cache_ttl", "timeout"} {
-		if v, ok := dig(m, "upstream", "auth", "jwks", k); !ok || v == "" || v == nil {
-			out = append(out, "upstream.auth.jwks."+k+" is missing (Piko has no default)")
+		if v, ok := dig(a, "jwks", k); !ok || v == "" || v == nil {
+			out = append(out, "tenant auth.jwks."+k+" is missing (Piko has no default)")
 		}
 	}
-	if ep, _ := dig(m, "upstream", "auth", "jwks", "endpoint"); strings.HasPrefix(toString(ep), "file://") {
+	if ep, _ := dig(a, "jwks", "endpoint"); strings.HasPrefix(toString(ep), "file://") {
 		out = append(out, "a file:// JWKS never reloads")
 	}
-	aud, _ := dig(m, "upstream", "auth", "audience")
+	aud, _ := dig(a, "audience")
 	if wantAudience != "" && aud != wantAudience {
 		out = append(out, "audience is not "+wantAudience)
 	}
@@ -89,7 +112,8 @@ func TestValuesAuthPerCluster(t *testing.T) {
 		cluster := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "values-auth-"), ".yaml")
 		m := load(t, f)
 		lintPikoAuth(t, f, m, "piko-"+cluster)
-		a, _ := dig(m, "upstream", "auth", "audience")
+		ta, _ := tenantAuth(m)
+		a, _ := dig(ta, "audience")
 		if prev, dup := auds[toString(a)]; dup {
 			t.Errorf("%s and %s share an audience: a token would work on both clusters", f, prev)
 		}
@@ -102,7 +126,8 @@ func TestComposePikoConfigs(t *testing.T) {
 	for file, aud := range map[string]string{"server-k8.yaml": "piko-k8", "server-agent.yaml": "piko-agent"} {
 		m := load(t, filepath.Join("../../../deploy/compose/piko", file))
 		lintPikoAuth(t, file, m, aud)
-		if ttl, _ := dig(m, "upstream", "auth", "jwks", "cache_ttl"); ttl != "10s" {
+		ta, _ := tenantAuth(m)
+		if ttl, _ := dig(ta, "jwks", "cache_ttl"); ttl != "10s" {
 			t.Errorf("%s: cache_ttl %v; the compose issuer assumes JWKS_CACHE_TTL=10s", file, ttl)
 		}
 	}
@@ -110,13 +135,28 @@ func TestComposePikoConfigs(t *testing.T) {
 
 // The linter really fails on bad input.
 func TestLintCatchesBadValues(t *testing.T) {
+	// tenant wraps an auth block (written at 8 spaces) into the shape Piko needs.
+	tenant := func(pre, auth string) string {
+		return pre + "upstream:\n  tenants:\n    - id: piko-jwt\n      auth:\n" + auth
+	}
+	jwks := "        jwks: {endpoint: http://a, cache_ttl: 1m, timeout: 5s}\n"
+	good := tenant("", "        issuer: x\n        audience: a\n"+jwks)
+	var gm map[string]any
+	if err := yaml.Unmarshal([]byte(good), &gm); err != nil {
+		t.Fatal(err)
+	}
+	if p := authProblems(gm, "a"); len(p) != 0 { // the baseline passes, so each case below fails for its own reason
+		t.Fatalf("baseline document has problems: %v", p)
+	}
 	bad := map[string]string{
-		"no audience":    "upstream:\n  auth:\n    issuer: x\n    jwks: {endpoint: http://a, cache_ttl: 1m, timeout: 5s}\n",
-		"no cache_ttl":   "upstream:\n  auth:\n    issuer: x\n    audience: a\n    jwks: {endpoint: http://a, timeout: 5s}\n",
-		"no timeout":     "upstream:\n  auth:\n    issuer: x\n    audience: a\n    jwks: {endpoint: http://a, cache_ttl: 1m}\n",
-		"file jwks":      "upstream:\n  auth:\n    issuer: x\n    audience: a\n    jwks: {endpoint: 'file:///k', cache_ttl: 1m, timeout: 5s}\n",
-		"proxy.auth":     "proxy:\n  auth:\n    audience: a\nupstream:\n  auth:\n    issuer: x\n    audience: a\n    jwks: {endpoint: http://a, cache_ttl: 1m, timeout: 5s}\n",
-		"proxy audience": "upstream:\n  auth:\n    issuer: x\n    audience: 'piko-proxy:k8'\n    jwks: {endpoint: http://a, cache_ttl: 1m, timeout: 5s}\n",
+		"no audience":    tenant("", "        issuer: x\n"+jwks),
+		"no cache_ttl":   tenant("", "        issuer: x\n        audience: a\n        jwks: {endpoint: http://a, timeout: 5s}\n"),
+		"no timeout":     tenant("", "        issuer: x\n        audience: a\n        jwks: {endpoint: http://a, cache_ttl: 1m}\n"),
+		"file jwks":      tenant("", "        issuer: x\n        audience: a\n        jwks: {endpoint: 'file:///k', cache_ttl: 1m, timeout: 5s}\n"),
+		"proxy.auth":     tenant("proxy:\n  auth:\n    audience: a\n", "        issuer: x\n        audience: a\n"+jwks),
+		"proxy audience": tenant("", "        issuer: x\n        audience: 'piko-proxy:k8'\n"+jwks),
+		"K-1 upstream.auth only (the agent's tenant id is refused)": "upstream:\n  auth:\n    issuer: x\n    audience: a\n    jwks: {endpoint: http://a, cache_ttl: 1m, timeout: 5s}\n",
+		"another tenant id only":                                    "upstream:\n  tenants:\n    - id: other\n      auth:\n        issuer: x\n        audience: a\n" + jwks,
 	}
 	for name, doc := range bad {
 		var m map[string]any

@@ -1,5 +1,5 @@
 # Builds one of the small stdlib-only test programs: docker build --build-arg PROG=echo .
-FROM golang:1.25.5-alpine3.22 AS build
+FROM golang:1.26.12-alpine AS build
 ARG PROG
 WORKDIR /src
 COPY go.mod ./

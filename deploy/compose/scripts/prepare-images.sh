@@ -8,8 +8,9 @@ want() { # image  mirror-name
   echo "docker hub refused $1; trying public.ecr.aws mirror" >&2
   docker pull -q "public.ecr.aws/docker/library/$2" >/dev/null && docker tag "public.ecr.aws/docker/library/$2" "$1"
 }
-want golang:1.25.5 golang:1.25.5
-want golang:1.25.5-alpine3.22 golang:1.25.5-alpine3.22
+want golang:1.25.5 golang:1.25.5   # Piko's own build stage (its Dockerfile is not modified)
+want golang:1.26.12 golang:1.26.12
+want golang:1.26.12-alpine golang:1.26.12-alpine
 want alpine:3.22 alpine:3.22
 want alpine:latest alpine:latest
 want nginx:1.27.5-alpine nginx:1.27.5-alpine
