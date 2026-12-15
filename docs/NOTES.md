@@ -338,9 +338,17 @@ All 71 issuer skips in stage A are `SKIPPED: integration environment not set`; i
 
 ### Open items
 
-- Run `make verify` once the toolchain decision is made (its govulncheck step fails today).
-- Toolchain bump decision (items 5 and 6); agent `x/net` bump follows from it.
 - P-06 residual race (item 3).
 - K-3: images listed above, pinning is the person's decision.
 - The `agent` tests run time-based P-06 under load; a retry of the full `-count=3` agent run in a loaded CI may fail again (item 3).
 - `docs/VALIDATE-WSL2.md` and prompt 05 missing from the repository.
+
+### Follow-up: toolchain raised to Go 1.26.12 (K-2, decided by the person)
+
+- `go 1.26.12` in `issuer`, `agent` and `test/e2e` `go.mod`; `golang:1.26.12` (issuer) and `golang:1.26.12-alpine` (agent, test/e2e; no `-alpine3.22` tag exists for 1.26.12) in the Dockerfiles. `deploy/compose/scripts/prepare-images.sh` pulls the new tags and keeps `golang:1.25.5` only for Piko's own Dockerfile, which is not modified. The decision text in `docs/prompts` and the earlier "go 1.25.5" lines above describe the old pin.
+- `golang.org/x/net` v0.57.0 to v0.64.0 in `agent` (GO-2026-7051), with `x/sync`, `x/sys`, `x/text` raised by `go mod tidy`. Licences unchanged (`make licenses` ok).
+- Effect of the new `go` directive: staticcheck reported SA1019 for `ecdsa.PublicKey.X/Y`. Fixed in `issuer/internal/keyring/ring.go` (`PublicKey.Bytes`) and `issuer/internal/testutil/verify.go` (`ecdsa.ParseUncompressedPublicKey`, which also checks the point is on the curve); existing keyring, JWKS and token tests cover both.
+- `make verify` now passes end to end under Go 1.26.12: govulncheck "No vulnerabilities found" for agent and test/e2e, 0 affected for issuer, nothing skipped. It needs a staticcheck and govulncheck built with Go 1.26 and `GOTOOLCHAIN=go1.26.12` (or newer) on this machine.
+- `make verify` also exposed that `issuer/internal/deploylint` still linted the old `upstream.auth` shape after the K-1 change. Test wrong, not a control: it now reads `upstream.tenants[piko-jwt].auth`, applies the same rules (issuer, audience per cluster, JWKS endpoint, cache_ttl, timeout, no `file://`, no `proxy.auth`, no proxy audience), additionally fails when the tenant is missing or when `upstream.auth` is set, and a baseline document proves each bad case fails for its own reason.
+- After the change: `make test-integration` passes, `make e2e-up`, `make e2e` (34 checks) and `make agent-smoke` pass with the rebuilt images, and `go test -race -count=3 ./...` in `agent` passed once more (the P-06 flake did not recur; item 3 stays open).
+- Still open: images are tag-pinned (K-3), `docs/design/*.pdf` unchecked.
