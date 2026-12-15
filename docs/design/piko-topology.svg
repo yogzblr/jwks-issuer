@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1040" viewBox="0 0 1600 1040" font-family="DejaVu Sans, Arial, Helvetica, sans-serif">
+<defs>
+<marker id="bl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1565c0"/></marker>
+<marker id="pu" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7b3fe4"/></marker>
+<marker id="rd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#d32f2f"/></marker>
+<marker id="tl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#00897b"/></marker>
+<marker id="gr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5f6b7a"/></marker>
+</defs>
+<rect width="1600" height="1040" fill="#ffffff"/>
+<text x="800.0" y="48" font-size="32" fill="#0d2b5c" text-anchor="middle" font-weight="bold">Piko Tunnel Platform: Edge and Token Flow</text>
+<text x="800.0" y="78" font-size="14" fill="#555" text-anchor="middle">The load balancer validates the certificate, NGINX checks revocation on every request, the issuer decides, and Piko validates the JWT.</text>
+<rect x="20" y="110" width="210" height="770" rx="14" fill="#eceff3" stroke="#b9c1cc" stroke-width="1.5"/>
+<text x="125.0" y="140" font-size="17" fill="#0d2b5c" text-anchor="middle" font-weight="bold">Customer network</text>
+<rect x="260" y="110" width="600" height="770" rx="14" fill="#e3f0fd" stroke="#9ec5ee" stroke-width="1.5"/>
+<text x="560.0" y="140" font-size="17" fill="#0d2b5c" text-anchor="middle" font-weight="bold">Edge</text>
+<rect x="880" y="110" width="680" height="770" rx="14" fill="#e4f5e1" stroke="#a3d49c" stroke-width="1.5"/>
+<text x="1220.0" y="140" font-size="17" fill="#0d2b5c" text-anchor="middle" font-weight="bold">Kubernetes platform cluster</text>
+<rect x="40" y="170" width="170" height="70" rx="8" fill="#fff" stroke="#0d2b5c" stroke-width="2"/>
+<text x="125.0" y="199.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">Backend service</text>
+<text x="125.0" y="217.0" font-size="11.5" fill="#333" text-anchor="middle">local service</text>
+<rect x="40" y="420" width="170" height="80" rx="8" fill="#fff" stroke="#1565c0" stroke-width="2"/>
+<text x="125.0" y="446.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">piko-tunnel agent</text>
+<text x="125.0" y="464.0" font-size="11.5" fill="#333" text-anchor="middle">client cert + JWT</text>
+<text x="125.0" y="479.0" font-size="11.5" fill="#333" text-anchor="middle">renews token itself</text>
+<rect x="90" y="570" width="120" height="60" rx="8" fill="#fff" stroke="#5f6b7a" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="150.0" y="594.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">HTTP proxy</text>
+<text x="150.0" y="612.0" font-size="11.5" fill="#333" text-anchor="middle">optional</text>
+<rect x="40" y="760" width="170" height="80" rx="8" fill="#fff" stroke="#5f6b7a" stroke-width="2" stroke-dasharray="6 4"/>
+<text x="125.0" y="786.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">Certificate service</text>
+<text x="125.0" y="804.0" font-size="11.5" fill="#333" text-anchor="middle">external; issues and</text>
+<text x="125.0" y="819.0" font-size="11.5" fill="#333" text-anchor="middle">rotates client certs</text>
+<path d="M125,420 V242" fill="none" stroke="#5f6b7a" stroke-width="2" marker-end="url(#gr)"/>
+<text x="135" y="335" font-size="11" fill="#555" text-anchor="start">serves</text>
+<path d="M60,760 V502" fill="none" stroke="#5f6b7a" stroke-width="1.8" stroke-dasharray="7 5" marker-end="url(#gr)"/>
+<text x="68" y="700" font-size="10.5" fill="#555" text-anchor="start">tls.crt / tls.key</text>
+<path d="M150,500 V570" fill="none" stroke="#5f6b7a" stroke-width="1.8" stroke-dasharray="7 5" marker-end="url(#gr)"/>
+<rect x="280" y="400" width="150" height="120" rx="8" fill="#0d2b5c" stroke="#0d2b5c" stroke-width="2"/>
+<text x="355.0" y="430.0" font-size="14" fill="#fff" text-anchor="middle" font-weight="bold">Load balancer</text>
+<text x="355.0" y="448.0" font-size="11.5" fill="#333" text-anchor="middle">terminates mTLS</text>
+<text x="355.0" y="463.0" font-size="11.5" fill="#333" text-anchor="middle">validates cert chain</text>
+<text x="355.0" y="478.0" font-size="11.5" fill="#333" text-anchor="middle">sets X-LB-* headers</text>
+<text x="355.0" y="493.0" font-size="11.5" fill="#333" text-anchor="middle">(overwrites client)</text>
+<g>
+<rect x="281" y="440" width="148" height="78" fill="#0d2b5c"/>
+<text x="355" y="457" font-size="11.5" fill="#e8eefc" text-anchor="middle">terminates mTLS</text>
+<text x="355" y="472" font-size="11.5" fill="#e8eefc" text-anchor="middle">validates cert chain</text>
+<text x="355" y="487" font-size="11.5" fill="#e8eefc" text-anchor="middle">sets X-LB-* headers</text>
+<text x="355" y="502" font-size="11.5" fill="#e8eefc" text-anchor="middle">(overwrites client)</text>
+</g>
+<rect x="500" y="400" width="160" height="120" rx="8" fill="#fff" stroke="#1565c0" stroke-width="2"/>
+<text x="580.0" y="430.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">NGINX :8081</text>
+<text x="580.0" y="448.0" font-size="11.5" fill="#333" text-anchor="middle">accepts LB only</text>
+<text x="580.0" y="463.0" font-size="11.5" fill="#333" text-anchor="middle">needs verdict SUCCESS</text>
+<text x="580.0" y="478.0" font-size="11.5" fill="#333" text-anchor="middle">routes by path</text>
+<text x="580.0" y="493.0" font-size="11.5" fill="#333" text-anchor="middle">no cert, no CRL, no cache</text>
+<rect x="500" y="600" width="200" height="100" rx="8" fill="#fdecec" stroke="#d32f2f" stroke-width="2"/>
+<text x="600.0" y="628.0" font-size="14" fill="#d32f2f" text-anchor="middle" font-weight="bold">OCSP service</text>
+<text x="600.0" y="646.0" font-size="11.5" fill="#333" text-anchor="middle">Valkey cache over PostgreSQL</text>
+<text x="600.0" y="661.0" font-size="11.5" fill="#333" text-anchor="middle">answers good / revoked</text>
+<text x="600.0" y="676.0" font-size="11.5" fill="#333" text-anchor="middle">fails closed</text>
+<path d="M210,460 H278" fill="none" stroke="#1565c0" stroke-width="2.5" marker-end="url(#bl)"/>
+<text x="244" y="450" font-size="12" fill="#1565c0" text-anchor="middle" font-weight="bold">mTLS</text>
+<path d="M210,600 H355 V522" fill="none" stroke="#5f6b7a" stroke-width="1.8" stroke-dasharray="7 5" marker-end="url(#gr)"/>
+<path d="M430,460 H498" fill="none" stroke="#1565c0" stroke-width="2.5" marker-end="url(#bl)"/>
+<text x="464" y="436" font-size="10" fill="#1565c0" text-anchor="middle" font-weight="bold">plain HTTP</text>
+<text x="464" y="448" font-size="10" fill="#1565c0" text-anchor="middle" font-weight="bold">+ headers</text>
+<path d="M580,522 V598" fill="none" stroke="#d32f2f" stroke-width="2.5" marker-end="url(#rd)" marker-start="url(#rd)"/>
+<text x="592" y="552" font-size="11.5" fill="#d32f2f" text-anchor="start" font-weight="bold">issuer + serial,</text>
+<text x="592" y="567" font-size="11.5" fill="#d32f2f" text-anchor="start" font-weight="bold">every request</text>
+<path d="M580,400 V182 H918" fill="none" stroke="#1565c0" stroke-width="2.5" marker-end="url(#bl)"/>
+<path d="M580,267 H918" fill="none" stroke="#1565c0" stroke-width="2.5" marker-end="url(#bl)"/>
+<text x="600" y="174" font-size="12" fill="#1565c0" text-anchor="start" font-weight="bold">/proxy/k8/  (tunnel)</text>
+<text x="600" y="259" font-size="12" fill="#1565c0" text-anchor="start" font-weight="bold">/proxy/agent/  (tunnel)</text>
+<rect x="920" y="150" width="210" height="65" rx="8" fill="#fff" stroke="#1565c0" stroke-width="2"/>
+<text x="1025.0" y="176.5" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">Piko cluster k8</text>
+<text x="1025.0" y="194.5" font-size="11.5" fill="#333" text-anchor="middle">NodePort 30101 · validates JWT</text>
+<rect x="920" y="235" width="210" height="65" rx="8" fill="#fff" stroke="#1565c0" stroke-width="2"/>
+<text x="1025.0" y="261.5" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">Piko cluster agent</text>
+<text x="1025.0" y="279.5" font-size="11.5" fill="#333" text-anchor="middle">NodePort 30102 · validates JWT</text>
+<rect x="920" y="420" width="210" height="80" rx="8" fill="#fff" stroke="#7b3fe4" stroke-width="2"/>
+<text x="1025.0" y="446.0" font-size="14" fill="#7b3fe4" text-anchor="middle" font-weight="bold">Istio ingress gateway</text>
+<text x="1025.0" y="464.0" font-size="11.5" fill="#333" text-anchor="middle">pass-through, no decisions</text>
+<text x="1025.0" y="479.0" font-size="11.5" fill="#333" text-anchor="middle">NGINX addresses only · POST only</text>
+<rect x="920" y="600" width="380" height="100" rx="8" fill="#fff" stroke="#7b3fe4" stroke-width="2.5"/>
+<text x="1110.0" y="628.0" font-size="14" fill="#7b3fe4" text-anchor="middle" font-weight="bold">piko-issuer</text>
+<text x="1110.0" y="646.0" font-size="11.5" fill="#333" text-anchor="middle">2+ replicas · mesh mTLS STRICT</text>
+<text x="1110.0" y="661.0" font-size="11.5" fill="#333" text-anchor="middle">edge :8080 · jwks :8081 · service :8443</text>
+<text x="1110.0" y="676.0" font-size="11.5" fill="#333" text-anchor="middle">decides, signs, audits</text>
+<rect x="920" y="790" width="190" height="70" rx="8" fill="#fff" stroke="#00897b" stroke-width="2"/>
+<text x="1015.0" y="819.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">OpenBao Transit</text>
+<text x="1015.0" y="837.0" font-size="11.5" fill="#333" text-anchor="middle">signs ES256, key never leaves</text>
+<rect x="1140" y="790" width="160" height="70" rx="8" fill="#fff" stroke="#00897b" stroke-width="2"/>
+<text x="1220.0" y="819.0" font-size="14" fill="#111" text-anchor="middle" font-weight="bold">PostgreSQL</text>
+<text x="1220.0" y="837.0" font-size="11.5" fill="#333" text-anchor="middle">state, audit, revocations</text>
+<path d="M660,460 H918" fill="none" stroke="#7b3fe4" stroke-width="2.5" marker-end="url(#pu)"/>
+<text x="790" y="436" font-size="12" fill="#7b3fe4" text-anchor="middle" font-weight="bold">/proxy/&lt;cluster&gt;/v1/token</text>
+<text x="790" y="450" font-size="11" fill="#7b3fe4" text-anchor="middle" font-weight="bold">/proxy/&lt;cluster&gt;/v1/enroll (exact paths)</text>
+<text x="790" y="478" font-size="11" fill="#555" text-anchor="middle" font-style="italic">X-Piko-Cluster set from path</text>
+<rect x="700" y="498" width="190" height="44" rx="6" fill="#fff6d6" stroke="#d9a400"/>
+<text x="795" y="516" font-size="11.5" fill="#6b4e00" text-anchor="middle" font-weight="bold">No mTLS between NGINX</text>
+<text x="795" y="531" font-size="11.5" fill="#6b4e00" text-anchor="middle" font-weight="bold">and gateway in phase 1</text>
+<path d="M1000,500 V598" fill="none" stroke="#7b3fe4" stroke-width="2.5" marker-end="url(#pu)"/>
+<text x="1010" y="545" font-size="11.5" fill="#7b3fe4" text-anchor="start" font-weight="bold">edge :8080</text>
+<text x="1010" y="560" font-size="11.5" fill="#7b3fe4" text-anchor="start" font-weight="bold">mesh mTLS</text>
+<path d="M1130,182 H1360 V650 H1302" fill="none" stroke="#5f6b7a" stroke-width="2" stroke-dasharray="7 5" marker-end="url(#gr)"/>
+<path d="M1130,267 H1360" fill="none" stroke="#5f6b7a" stroke-width="2" stroke-dasharray="7 5"/>
+<text x="1370" y="420" font-size="12" fill="#5f6b7a" text-anchor="start" font-weight="bold">JWKS :8081</text>
+<text x="1370" y="436" font-size="11" fill="#555" text-anchor="start">Piko fetches keys</text>
+<path d="M1015,702 V788" fill="none" stroke="#00897b" stroke-width="2.5" marker-end="url(#tl)"/>
+<text x="1025" y="745" font-size="11.5" fill="#00897b" text-anchor="start" font-weight="bold">sign (ES256)</text>
+<path d="M1220,702 V788" fill="none" stroke="#00897b" stroke-width="2.5" marker-end="url(#tl)"/>
+<text x="1230" y="745" font-size="11.5" fill="#00897b" text-anchor="start" font-weight="bold">state, audit</text>
+<rect x="160" y="925" width="1280" height="80" rx="10" fill="#f7f8fa" stroke="#c9ced6"/>
+<text x="190" y="972" font-size="15" fill="#111" text-anchor="start" font-weight="bold">Legend</text>
+<path d="M300,966 H370" fill="none" stroke="#1565c0" stroke-width="2.5" marker-end="url(#bl)"/>
+<text x="382" y="971" font-size="13" fill="#222" text-anchor="start">Tunnel path</text>
+<path d="M520,966 H590" fill="none" stroke="#7b3fe4" stroke-width="2.5" marker-end="url(#pu)"/>
+<text x="602" y="971" font-size="13" fill="#222" text-anchor="start">Token path</text>
+<path d="M740,966 H810" fill="none" stroke="#d32f2f" stroke-width="2.5" marker-end="url(#rd)"/>
+<text x="822" y="971" font-size="13" fill="#222" text-anchor="start">Revocation check</text>
+<path d="M960,966 H1030" fill="none" stroke="#5f6b7a" stroke-width="2.5" stroke-dasharray="7 5" marker-end="url(#gr)"/>
+<text x="1042" y="971" font-size="13" fill="#222" text-anchor="start">JWKS / optional</text>
+<path d="M1180,966 H1250" fill="none" stroke="#00897b" stroke-width="2.5" marker-end="url(#tl)"/>
+<text x="1262" y="971" font-size="13" fill="#222" text-anchor="start">Sign and data</text>
+</svg>

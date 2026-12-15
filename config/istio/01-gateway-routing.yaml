@@ -1,0 +1,85 @@
+# 01-gateway-routing.yaml
+# Istio ingress gateway: accepts the header contract from NGINX and routes the four
+# enrollment/token paths to the issuer's edge port. Nothing else is routed.
+# Namespaces: gateway in istio-system, issuer in piko-issuer. Adjust names to your install.
+---
+apiVersion: networking.istio.io/v1
+kind: Gateway
+metadata:
+  name: piko-edge
+  namespace: istio-system
+spec:
+  selector:
+    istio: ingressgateway          # your gateway deployment's label
+  servers:
+    - port: { number: 8080, name: http-piko-edge, protocol: HTTP }
+      hosts: ["piko-edge.internal"]   # NGINX sets Host to this value
+---
+apiVersion: networking.istio.io/v1
+kind: VirtualService
+metadata:
+  name: piko-edge
+  namespace: piko-issuer
+spec:
+  hosts: ["piko-edge.internal"]
+  gateways: ["istio-system/piko-edge"]
+  http:
+    # ---- cluster k8 --------------------------------------------------------------
+    - name: k8-enroll
+      match:
+        - uri: { exact: /proxy/k8/v1/enroll }
+          method: { exact: POST }
+          headers: { x-piko-cluster: { exact: k8 } }       # must agree with the path
+      rewrite: { uri: /v1/enroll }
+      headers:
+        request:
+          set:    { x-piko-cluster: k8 }                    # authoritative value, set again here
+          remove: [x-forwarded-client-cert, x-envoy-external-address, x-envoy-original-path]
+      retries: { attempts: 0 }                              # one-time token: never retry
+      timeout: 10s
+      route:
+        - destination: { host: piko-issuer-edge.piko-issuer.svc.cluster.local, port: { number: 8080 } }
+    - name: k8-token
+      match:
+        - uri: { exact: /proxy/k8/v1/token }
+          method: { exact: POST }
+          headers: { x-piko-cluster: { exact: k8 } }
+      rewrite: { uri: /v1/token }
+      headers:
+        request:
+          set:    { x-piko-cluster: k8 }
+          remove: [x-forwarded-client-cert, x-envoy-external-address, x-envoy-original-path]
+      retries: { attempts: 1, retryOn: connect-failure,refused-stream, perTryTimeout: 4s }
+      timeout: 10s
+      route:
+        - destination: { host: piko-issuer-edge.piko-issuer.svc.cluster.local, port: { number: 8080 } }
+    # ---- cluster agent -----------------------------------------------------------
+    - name: agent-enroll
+      match:
+        - uri: { exact: /proxy/agent/v1/enroll }
+          method: { exact: POST }
+          headers: { x-piko-cluster: { exact: agent } }
+      rewrite: { uri: /v1/enroll }
+      headers:
+        request:
+          set:    { x-piko-cluster: agent }
+          remove: [x-forwarded-client-cert, x-envoy-external-address, x-envoy-original-path]
+      retries: { attempts: 0 }
+      timeout: 10s
+      route:
+        - destination: { host: piko-issuer-edge.piko-issuer.svc.cluster.local, port: { number: 8080 } }
+    - name: agent-token
+      match:
+        - uri: { exact: /proxy/agent/v1/token }
+          method: { exact: POST }
+          headers: { x-piko-cluster: { exact: agent } }
+      rewrite: { uri: /v1/token }
+      headers:
+        request:
+          set:    { x-piko-cluster: agent }
+          remove: [x-forwarded-client-cert, x-envoy-external-address, x-envoy-original-path]
+      retries: { attempts: 1, retryOn: connect-failure,refused-stream, perTryTimeout: 4s }
+      timeout: 10s
+      route:
+        - destination: { host: piko-issuer-edge.piko-issuer.svc.cluster.local, port: { number: 8080 } }
+    # No other route: anything else (admin paths, other methods, cluster mismatch) gets 404.
