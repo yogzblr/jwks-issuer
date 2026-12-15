@@ -1,0 +1,23 @@
+# systemd unit for a VM install. Put settings in /etc/piko-tunnel/env (mode 0640), not in the unit.
+[Unit]
+Description=Piko tunnel agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=piko-tunnel
+EnvironmentFile=/etc/piko-tunnel/env
+ExecStart=/usr/local/bin/piko-tunnel
+Restart=on-failure
+# 78 is a configuration error: do not restart in a loop.
+RestartPreventExitStatus=78
+StateDirectory=piko-tunnel
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/piko-tunnel
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

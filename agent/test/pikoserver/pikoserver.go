@@ -13,14 +13,22 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
+	"log"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/yogzblr/jwks-issuer/agent/test/fakebackend"
 )
 
 // Issuer signs tokens with a fresh ES256 key.
@@ -117,13 +125,12 @@ func Start(t testing.TB, iss *Issuer) *Server {
 	args := []string{"server",
 		"--proxy.bind-addr", s.ProxyAddr, "--upstream.bind-addr", s.UpstreamAddr, "--admin.bind-addr", s.AdminAddr,
 		"--cluster.gossip.bind-addr", freeAddr(t),
-		"--upstream.auth.ecdsa-public-key", iss.PublicPEM(),
-		"--upstream.auth.issuer", iss.Issuer, "--upstream.auth.audience", iss.Audience,
-		"--log.level", "warn", "--grace-period", "1s",
+		"--config.path", writeConfig(t, iss),
+		"--log.level", logLevel(), "--grace-period", "1s",
 	}
 	s.cmd = exec.Command(bin, args...)
-	var out strings.Builder
-	s.cmd.Stdout, s.cmd.Stderr = &out, &out
+	out := &lockedBuf{}
+	s.cmd.Stdout, s.cmd.Stderr = out, out
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -147,4 +154,113 @@ func Start(t testing.TB, iss *Issuer) *Server {
 	}
 	t.Fatalf("piko did not become healthy:\n%s", out.String())
 	return nil
+}
+
+// Restart kills the server and starts it again on the same ports (simulates a Piko outage).
+func (s *Server) Restart(t testing.TB, iss *Issuer, down time.Duration) {
+	t.Helper()
+	_ = s.cmd.Process.Kill()
+	_, _ = s.cmd.Process.Wait()
+	time.Sleep(down)
+	args := s.cmd.Args[1:]
+	s.cmd = exec.Command(s.cmd.Path, args...)
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.cmd.Process.Kill(); _, _ = s.cmd.Process.Wait() })
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if resp, err := http.Get("http://" + s.AdminAddr + "/health"); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("piko did not come back")
+}
+
+// Front is a stand-in for NGINX: it strips prefix and forwards (including WebSocket upgrades) to the
+// Piko upstream port, and records every path it saw.
+type Front struct {
+	*httptest.Server
+	mu    sync.Mutex
+	paths []string
+}
+
+// Paths returns the request paths seen, prefix included.
+func (f *Front) Paths() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.paths...)
+}
+
+// NewFront starts the front end for prefix (for example "/proxy/k8").
+func NewFront(t testing.TB, s *Server, prefix string) *Front {
+	target, _ := url.Parse(s.UpstreamURL())
+	rp := httputil.NewSingleHostReverseProxy(target)
+	rp.ErrorLog = log.New(io.Discard, "", 0)
+	f := &Front{}
+	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		f.paths = append(f.paths, r.URL.Path)
+		f.mu.Unlock()
+		if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		r.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+		rp.ServeHTTP(w, r)
+	}))
+	t.Cleanup(f.Server.Close)
+	return f
+}
+
+// TokenHook answers /v1/token with a real ES256 JWT for the credential cred.
+func (i *Issuer) TokenHook(cred string, lifetime time.Duration, endpoints ...string) func(*fakebackend.Request) *fakebackend.Response {
+	return func(r *fakebackend.Request) *fakebackend.Response {
+		if r.Header.Get("Authorization") != "Bearer "+cred {
+			return &fakebackend.Response{Status: 401, Body: `{"error":"unauthorized"}`}
+		}
+		tok, exp := i.Token(endpoints, lifetime)
+		b, _ := json.Marshal(map[string]any{"access_token": tok, "token_type": "Bearer",
+			"expires_at": exp.UTC().Format(time.RFC3339), "expires_in": int(lifetime.Seconds())})
+		return &fakebackend.Response{Status: 200, Body: string(b)}
+	}
+}
+
+type lockedBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+func (l *lockedBuf) String() string { l.mu.Lock(); defer l.mu.Unlock(); return l.b.String() }
+
+func logLevel() string {
+	if v := os.Getenv("PIKO_LOG_LEVEL"); v != "" {
+		return v
+	}
+	return "error"
+}
+
+// TenantID is the Piko tenant selector the test server accepts. Piko only accepts an
+// x-piko-tenant-id header for a tenant listed under upstream.tenants; with just upstream.auth
+// (the default tenant) any non-empty tenant id is refused as an unknown tenant.
+const TenantID = "piko-jwt"
+
+func writeConfig(t testing.TB, iss *Issuer) string {
+	pemKey := strings.ReplaceAll(strings.TrimSpace(iss.PublicPEM()), "\n", "\n          ")
+	cfg := "upstream:\n  tenants:\n    - id: " + TenantID + "\n      auth:\n        ecdsa_public_key: |\n          " + pemKey +
+		"\n        issuer: " + iss.Issuer + "\n        audience: " + iss.Audience + "\n"
+	p := filepath.Join(t.TempDir(), "piko.yaml")
+	if err := os.WriteFile(p, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }

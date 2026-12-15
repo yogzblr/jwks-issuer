@@ -34,3 +34,12 @@ e2e:
 # Removes containers, networks, volumes and the generated certificates (passwords and the Piko source copy are kept).
 e2e-down:
 	deploy/compose/scripts/down.sh
+
+# Session 6 (agent track): build the agent image and run the static-key smoke test of the "agents" profile.
+.PHONY: agent-image agent-smoke
+agent-image:
+	deploy/compose/scripts/prepare-agent.sh
+	docker build -t piko-compose/agent:dev deploy/compose/.generated/agent-src
+
+agent-smoke:
+	deploy/compose/scripts/agent-smoke.sh

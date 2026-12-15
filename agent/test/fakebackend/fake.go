@@ -47,6 +47,9 @@ type Fake struct {
 	Lifetime time.Duration
 	// AgentKind returned with a 409 ("single" or "replicated").
 	AgentKind string
+	// Minter, when set, produces the access token and its expiry for the default handlers (for
+	// example a real JWT that a real Piko server accepts). Default: an opaque fake token.
+	Minter func() (token string, exp time.Time)
 	// TokenHook, when set and returning non-nil, replaces the default token answer.
 	TokenHook func(r *Request) *Response
 	// EnrollHook, when set and returning non-nil, replaces the default enroll answer.
@@ -193,9 +196,14 @@ func bearer(r *Request) string { return strings.TrimPrefix(r.Header.Get("Authori
 func (f *Fake) mintBody() string {
 	f.tokenSeq++
 	exp := time.Now().Add(f.Lifetime).UTC()
+	tok := "fake." + hex.EncodeToString([]byte{byte(f.tokenSeq >> 8), byte(f.tokenSeq)}) + ".jwt"
+	if f.Minter != nil {
+		tok, exp = f.Minter()
+		exp = exp.UTC()
+	}
 	b, _ := json.Marshal(map[string]any{
-		"access_token": "fake." + hex.EncodeToString([]byte{byte(f.tokenSeq >> 8), byte(f.tokenSeq)}) + ".jwt",
-		"token_type":   "Bearer", "expires_at": exp.Format(time.RFC3339), "expires_in": int(f.Lifetime.Seconds()),
+		"access_token": tok,
+		"token_type":   "Bearer", "expires_at": exp.Format(time.RFC3339), "expires_in": int(time.Until(exp).Round(time.Second).Seconds()),
 	})
 	return string(b)
 }

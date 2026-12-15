@@ -15,10 +15,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/andydunstall/piko/client"
-	"golang.org/x/net/netutil"
 
 	"github.com/yogzblr/jwks-issuer/agent/internal/exit"
 	"github.com/yogzblr/jwks-issuer/agent/internal/status"
@@ -106,13 +106,15 @@ type Manager struct {
 	nextID   int
 
 	events chan genEnd
+	sem    chan struct{} // connection cap, nil when unlimited
 }
 
 type gen struct {
 	id      int
 	ln      client.Listener
 	retired bool
-	expiry  *time.Timer // closes the listener at the token's exp so the SDK never reconnects with it
+	busy    atomic.Int64 // connections currently serving a request (or hijacked)
+	expiry  *time.Timer  // closes the listener at the token's exp so the SDK never reconnects with it
 }
 
 type genEnd struct {
@@ -154,6 +156,24 @@ func New(cfg Config, srv *http.Server) *Manager {
 	m := &Manager{
 		cfg: cfg, log: cfg.Log.With("component", "tunnel", "endpoint_id", cfg.EndpointID), obs: cfg.Obs,
 		wrap: newWrapper(), srv: srv, gens: map[*gen]struct{}{}, events: make(chan genEnd, 64),
+	}
+	if cfg.MaxConnections > 0 {
+		m.sem = make(chan struct{}, cfg.MaxConnections)
+	}
+	// Track which connections are serving a request, so a retired listener is closed only when idle.
+	prev := srv.ConnState
+	srv.ConnState = func(c net.Conn, st http.ConnState) {
+		if gc, ok := c.(*genConn); ok {
+			switch st {
+			case http.StateActive, http.StateHijacked: // a hijacked (WebSocket) connection stays busy until closed
+				gc.setBusy(true)
+			case http.StateIdle:
+				gc.setBusy(false)
+			}
+		}
+		if prev != nil {
+			prev(c, st)
+		}
 	}
 	return m
 }
@@ -245,6 +265,35 @@ func (w *wrapper) Accept() (net.Conn, error) {
 func (w *wrapper) Close() error   { w.once.Do(func() { close(w.done) }); return nil }
 func (w *wrapper) Addr() net.Addr { return w.addr }
 
+// genConn is an accepted stream that knows its generation and the connection cap.
+type genConn struct {
+	net.Conn
+	g    *gen
+	m    *Manager
+	busy atomic.Bool
+	once sync.Once
+}
+
+func (c *genConn) setBusy(b bool) {
+	if c.busy.Swap(b) != b {
+		if b {
+			c.g.busy.Add(1)
+		} else {
+			c.g.busy.Add(-1)
+		}
+	}
+}
+
+func (c *genConn) Close() error {
+	c.once.Do(func() {
+		c.setBusy(false)
+		if c.m.sem != nil {
+			<-c.m.sem
+		}
+	})
+	return c.Conn.Close()
+}
+
 // feed delivers accepted connections from one SDK listener until it fails.
 func (m *Manager) feed(g *gen) {
 	for {
@@ -256,10 +305,20 @@ func (m *Manager) feed(g *gen) {
 			}
 			return
 		}
+		if m.sem != nil {
+			select {
+			case m.sem <- struct{}{}:
+			case <-m.wrap.done:
+				c.Close()
+				return
+			}
+		}
+		gc := &genConn{Conn: c, g: g, m: m}
+		gc.setBusy(true) // busy from the moment the stream is accepted until the first response is done
 		select {
-		case m.wrap.ch <- c:
+		case m.wrap.ch <- gc:
 		case <-m.wrap.done:
-			c.Close()
+			gc.Close()
 			return
 		}
 	}
@@ -272,11 +331,7 @@ func (m *Manager) feed(g *gen) {
 func (m *Manager) Run(ctx context.Context) error {
 	m.setState(Connecting)
 	serveErr := make(chan error, 1)
-	var ln net.Listener = m.wrap
-	if m.cfg.MaxConnections > 0 {
-		ln = netutil.LimitListener(m.wrap, m.cfg.MaxConnections)
-	}
-	go func() { serveErr <- m.srv.Serve(ln) }()
+	go func() { serveErr <- m.srv.Serve(m.wrap) }()
 
 	tok, err := m.bootToken(ctx)
 	if err == nil {
@@ -447,17 +502,40 @@ func scrub(msg string) string {
 	return "connection failed"
 }
 
-// retire stops new streams on a listener (GoAway) and closes it after the drain time.
+// retire hands a listener over. The old session keeps serving (Piko balances across both) and is
+// closed once none of its connections is serving a request, or after the drain time.
+//
+// There is deliberately no GoAway here. Measured against the pinned Piko commit: after a GoAway
+// Piko only notices when it next dials that session, and that request fails with 502 "upstream
+// unreachable" (no retry), so a GoAway handoff loses one request per renewal. Closing an idle
+// session instead leaves only a sub-millisecond race.
 func (m *Manager) retire(g *gen) {
 	m.mu.Lock()
 	g.retired = true
 	m.mu.Unlock()
-	_ = g.ln.Close()
 	go func() {
-		t := time.NewTimer(m.cfg.DrainTimeout)
-		defer t.Stop()
-		<-t.C
-		m.drop(g)
+		deadline := time.NewTimer(m.cfg.DrainTimeout)
+		defer deadline.Stop()
+		tick := time.NewTicker(25 * time.Millisecond)
+		defer tick.Stop()
+		idle := 0
+		for {
+			select {
+			case <-deadline.C:
+				m.drop(g)
+				return
+			case <-tick.C:
+				if g.busy.Load() == 0 {
+					idle++
+				} else {
+					idle = 0
+				}
+				if idle >= 2 { // idle on two consecutive looks, 25 ms apart
+					m.drop(g)
+					return
+				}
+			}
+		}
 	}()
 }
 

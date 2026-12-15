@@ -89,9 +89,9 @@ func NewHTTPClient(tlsCfg *tls.Config, proxy func(*url.URL) (*url.URL, error)) *
 		TLSClientConfig:     tlsCfg,
 		DialContext:         (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
 		TLSHandshakeTimeout: 5 * time.Second,
-		DisableKeepAlives:   false,
-		MaxIdleConns:        2,
-		IdleConnTimeout:     30 * time.Second,
+		// Token calls are minutes apart: a fresh connection each time means a renewed certificate is
+		// offered at once and no idle connection lingers (or holds a proxy slot).
+		DisableKeepAlives: true,
 	}
 	if proxy != nil {
 		tr.Proxy = func(r *http.Request) (*url.URL, error) { return proxy(r.URL) }

@@ -260,10 +260,11 @@ func TestRenewalHandoff(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	// Old listeners got GoAway at once and Shutdown after the drain time.
+	// Old listeners are shut down once idle. No GoAway at handoff: Piko turns the first request it
+	// routes to a GoAway'd session into a 502 (see retire).
 	waitFor(t, "old listener shut", time.Second, func() bool { return r.dial.at(0).isShut() })
-	if !r.dial.at(0).goAway.Load() {
-		t.Fatal("old listener never received GoAway")
+	if r.dial.at(0).goAway.Load() {
+		t.Fatal("GoAway was sent at handoff")
 	}
 	if r.obs.renew("success") < 3 {
 		t.Fatalf("renewals metric %d", r.obs.renew("success"))
@@ -276,12 +277,14 @@ func TestRetiredListenerKeepsDelivering(t *testing.T) {
 	waitFor(t, "first", time.Second, func() bool { return r.dial.count() >= 1 })
 	old := r.dial.at(0)
 	waitFor(t, "second", 2*time.Second, func() bool { return r.dial.count() >= 2 })
-	if !old.goAway.Load() || old.isShut() {
-		t.Fatalf("goAway=%v shut=%v", old.goAway.Load(), old.isShut())
+	if old.goAway.Load() {
+		t.Fatal("GoAway sent to the old listener")
 	}
+	// The old session keeps serving: a stream accepted after the handoff is still answered, and a
+	// request in flight on it keeps the session open past the idle check.
 	c1, c2 := net.Pipe()
-	old.conns <- c1 // a stream that was accepted just before the handoff
-	go func() { _, _ = io.WriteString(c2, "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n") }()
+	old.conns <- c1
+	go func() { _, _ = io.WriteString(c2, "GET / HTTP/1.1\r\nHost: x\r\n\r\n") }() // keep-alive: stays open
 	resp, err := http.ReadResponse(bufioReader(c2), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -290,6 +293,8 @@ func TestRetiredListenerKeepsDelivering(t *testing.T) {
 	if string(b) != "ok" {
 		t.Fatalf("body %q", b)
 	}
+	// Idle keep-alive connection: the session is released.
+	waitFor(t, "released when idle", 2*time.Second, func() bool { return old.isShut() })
 }
 
 // P-07: a failing or hanging token endpoint during renewal leaves the current listener serving;
