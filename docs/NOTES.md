@@ -290,3 +290,44 @@ Real-Piko tests use `PIKO_BIN` = a binary built from commit `5582231` (`go build
 | P-07, P-08, P-09, P-13, P-21 (loop), P-22 | unit tests with a fake listener and minter (`internal/tunnel`), including 1000 renewals with no goroutine or descriptor growth |
 | P-12 | forwarder tests: path, query, Host, platform headers, 8 MB POST, streaming/SSE (first event not buffered), WebSocket, backend down (502, generic body), slow backend, https backend verification |
 | P-23 | `internal/status` tests |
+
+## Validation run (2026-12-15, WSL2 Ubuntu 22.04, kernel 6.6.87.2-microsoft-standard-WSL2, commit 6f11b84)
+
+Logs: `/tmp/validation/` (not committed). Piko built from `5582231` into `/tmp/validation/piko` (source tree clean). **The run is incomplete: Docker is not available in this WSL distro, so stages B and C did not run.**
+
+Missing inputs: `docs/VALIDATE-WSL2.md` and `docs/prompts/05-validate-and-fix-prompt.md` are not in the repository (no branch has them). The run followed the prompt as pasted. The section 6 symptom table could not be updated for that reason; the symptoms below belong there once the file exists.
+
+| Stage | Command | Result | Counts |
+|---|---|---|---|
+| 0 | environment | partial | Go 1.26.6 (>= 1.25.5), gcc, git, make, python3, openssl, curl, staticcheck present; nginx installed with apt; **docker missing**; clock differs from github.com by about 8 s |
+| 0 | build Piko `5582231` | pass | `git status --porcelain` empty |
+| A | `make verify` (Go 1.26.6) | fail | gofmt, vet, staticcheck, tests pass; govulncheck reports 14 standard-library findings for 1.26.6 (fixed in 1.26.12) |
+| A | `make verify` (Go 1.26.12) | fail | all steps pass except govulncheck on `agent` (GO-2026-7051, see K-2) |
+| A | `go test -race -count=1 -v` | pass | issuer 115 pass, 71 skipped; agent 147 pass, 0 skipped; test/e2e 7 pass, 0 skipped; `PIKO_BIN` set, no real-Piko test skipped |
+| A | `make licenses` | pass | issuer, agent (yamux MPL-2.0 exception D-10), test/e2e |
+| A | `make nginx-test` | pass | ALL PASS |
+| A | `go test -race -count=3 ./...` issuer | pass | |
+| A | `go test -race -count=3 ./...` agent | **fail once**, then pass 14 more runs | see failure 3 |
+| B | `make test-integration` | **not run** | needs Docker |
+| C | `make e2e-up`, `make e2e`, `make agent-smoke`, JWT-mode agent (K-1) | **not run** | needs Docker |
+
+### Failures
+
+1. **No `docker` in WSL.** Class: environment. `docker` prints "could not be found in this WSL 2 distro"; Docker Desktop exists on Windows (`/mnt/c/Program Files/Docker`) and the user is in the `docker` group. Fix (person): Docker Desktop, Settings, Resources, WSL integration, enable for this distro, then reopen the shell and check `docker compose version`. Not fixed here.
+2. **`govulncheck` from `/snap/bin` was built with an older Go** ("package requires newer Go version go1.25"). Class: environment. Fixed by `go install golang.org/x/vuln/cmd/govulncheck@latest` (in `~/go/bin`, which must precede `/snap/bin` in `PATH`). Add to the section 6 table.
+3. **`TestRealPikoRenewalContinuity` (P-06) failed once**: one request in 720 returned `502 {"error":"upstream unreachable"}` during a renewal (`-race -count=3 ./...`, all packages running in parallel). Not reproduced in 8 isolated runs and 6 more full-package runs. Class: not decided. `tunnel.go` `retire` documents a residual sub-millisecond race when the idle old session is closed, and Piko at `5582231` does not retry. NOTES "Session 6" already records one such failure before the busy-from-accept change. Nothing changed: widening a timeout or tolerating a failure would weaken P-06. Open question for the design: is "zero failures" achievable against this Piko commit, or should P-06 allow one request per N renewals under load?
+4. **Clock skew of about 8 s** against `github.com` (the host clock is ahead). Environment, reported only. Not corrected; it matters for JWT `nbf`/`exp` and TLS tests that use the host clock and a container clock together. Fix (person, PowerShell): `wsl --shutdown`, or `sudo hwclock -s` (did not help here).
+5. **govulncheck, standard library:** the pinned `go 1.25.5` and the local 1.26.6 both predate fixes (1.26.9 to 1.26.12). Not changed (K-2 rule). Decision for the person: move the toolchain pin and the Dockerfiles together.
+6. **govulncheck, module `golang.org/x/net` v0.57.0 in `agent`** (GO-2026-7051, reachable). Fixed in v0.64.0, but that version requires `go 1.26.0`, so `go get` raises the `go` directive from 1.25.5. Reverted; deciding this means changing the pinned toolchain, which is the person's call. `issuer` and `test/e2e` are clean with Go 1.26.12. `staticcheck` built with Go 1.26 cannot analyse under Go 1.27.0, so `make verify` cannot run under 1.27.0 until staticcheck is rebuilt.
+
+### Skipped
+
+All 71 issuer skips are `SKIPPED: integration environment not set` (expected until stage B). Stage B, stage C and K-1 (Piko `upstream.tenants`, unconfirmed against the real stack) were not run.
+
+### Open items
+
+- Enable Docker in WSL, then rerun stages B and C and K-1 from the start. K-1's config change is not made because it is unconfirmed.
+- Toolchain bump decision (items 5 and 6); agent `x/net` bump follows from it.
+- P-06 residual race (item 3).
+- K-3 (base images pinned by tag only): not inspected, needs Docker (`docker buildx imagetools inspect`).
+- `docs/VALIDATE-WSL2.md` and prompt 05 missing from the repository.
