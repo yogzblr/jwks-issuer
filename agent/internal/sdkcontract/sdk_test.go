@@ -19,10 +19,10 @@ import (
 // Compile-time pin: if the SDK changes these signatures the build fails.
 var (
 	_ func(*client.Upstream, context.Context, string) (client.Listener, error) = (*client.Upstream).Listen
-	_ client.Listener                                                         = (client.Listener)(nil)
-	_ net.Listener                                                            = (client.Listener)(nil)
-	_ func(client.Listener) error                                             = client.Listener.Shutdown
-	_                                                                         = client.Upstream{
+	_ client.Listener                                                          = (client.Listener)(nil)
+	_ net.Listener                                                             = (client.Listener)(nil)
+	_ func(client.Listener) error                                              = client.Listener.Shutdown
+	_                                                                          = client.Upstream{
 		URL: &url.URL{}, Token: "", TenantID: "", TLSConfig: nil, ProxyURL: nil,
 		MinReconnectBackoff: 0, MaxReconnectBackoff: 0,
 	}
