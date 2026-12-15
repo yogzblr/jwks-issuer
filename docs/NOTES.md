@@ -77,3 +77,39 @@ The 25 checks: service health; token request through `lb` with a valid certifica
 ### Not done in session 0 (as planned)
 
 Issuer, agent, the seed step, the Go scenarios E-01 to E-23, the `ha` and `agents` profiles. `forward-proxy` is built but only defined under profile `proxy`.
+
+## Session 1 (issuer track): issuer foundation (2026-12-15)
+
+What exists in `issuer/internal/`: `config` (all settings of prompt 3 section 9, `_FILE` indirection, exit 78), `clock`, `uuidx` (v4/v7 generate and strict validation), `openbao` (plain `net/http` Transit client: sign, read key, create, rotate, health, token renew/lookup; token from a file that is re-read on change and after a 403, or kubernetes login; bounded concurrency, 2 s connect and 5 s total timeouts, circuit breaker), `keyring` (key_state lifecycle, RFC 7638 `kid`, JWKS build, last-good-set on failure), `token` (JWT profile, local verification of every fresh signature), `jwks` and `ops` handlers, `obs` (slog JSON logger, Prometheus metrics on a private registry), `store` (pgx pool with a password file re-read per connection, Flyway schema window check), `migrations` (lint), `app` (listeners, readiness, graceful shutdown), `testutil` (fake OpenBao, strict verifier, JWKS parser, integration environment). Flyway files: `issuer/migrations/V2__schema.sql` (V1 stays the empty baseline).
+
+### What was run and what it showed
+
+| Command | Result |
+|---|---|
+| `make test-integration` (starts only `postgres`, `flyway`, `openbao`, `openbao-init` from compose with `docker-compose.itest.yml`, which publishes them on 127.0.0.1:15432 and :18200, then `go test -race ./...` in `issuer/` with `.generated/itest.env`) | all packages pass; 8 integration tests ran (not skipped): F-01, F-02, schema constraints, OpenBao policies and signature, real-Transit token verified by both verifiers, database password file re-read, app end to end, app not ready with a bad OpenBao token |
+| `make verify` | gofmt, vet, staticcheck 2026.2.2, `go test -race` for all modules and the licence gate pass. `govulncheck`: **skipped** (`vuln.go.dev` is blocked by the sandbox proxy) |
+| `make licenses` | passes; 16 third-party modules in `issuer/` (MIT: pgx, puddle, golang-jwt, perks, xxhash and others; Apache-2.0: prometheus client_golang, client_model, common, procfs; BSD-3: x/sys, x/sync, x/text, protobuf, goautoneg). No MPL |
+
+Without the environment variables the integration tests skip with a one-line reason (`SKIPPED: integration environment not set`); plain `go test ./...` therefore reports them skipped, never passed.
+
+### Decisions and measured behavior
+
+- **Real OpenBao 2.7.3 matches the prompt**: `transit/sign/piko-jwt` with `key_version`, `hash_algorithm=sha2-256`, `marshaling_algorithm=jws` returns `vault:v<N>:<unpadded base64url r||s>` (64 bytes); the signature verifies with the PEM public key from `transit/keys/piko-jwt` (`ecdsa.Verify`, SHA-256). The shipped signing policy lets the token sign and read the key and renew itself; it cannot rotate or create; the rotation token cannot sign (both tested against the real server).
+- **`kid`** is the RFC 7638 thumbprint computed by the issuer from the Transit public key (members `crv,kty,x,y`, coordinates padded to 32 bytes). The test JWKS parser recomputes it independently and rejects any other `kid`.
+- **Key state in session 1**: the first Transit version found with no `key_state` row becomes `active`, any later new version becomes `next` (published, never signing). The lifecycle (promotion after the publish delay, retirement, emergency removal, the pre-staged `next` key and its creation) is session 4. The unique partial index `key_state_one_active` guarantees one active row even when replicas race; racing replicas insert the same deterministic row (`ON CONFLICT DO NOTHING`).
+- **Schema window** `store.MinSchema/MaxSchema` is compiled in (2..2). A unit test fails if the highest `V*.sql` differs from `MaxSchema`, so the window cannot be forgotten.
+- **Startup**: the ops and JWKS listeners come up first (liveness 200, readiness 503, JWKS 503 until a key set exists); the schema is awaited up to `SCHEMA_WAIT` (exit 1 afterwards); the first key load retries with backoff; nothing crashes when OpenBao is wrong or down (tested with a bad token).
+- **Readiness** (`/readyz`) = schema confirmed, database ping, OpenBao reachable or a successful call in the last 30 s, JWKS non-empty, an active key. The body names the failing checks, never the error text; liveness has no dependency.
+- **Deviation: `events` table** is in the main schema (V2) because compose has one database. `EVENTS_DATABASE_URL` is parsed but a separate events database is not built yet (`db/migration-events` is not created). Recorded in open items.
+- **Deviation: `agents.agent_kind`, `client_certs`, enrollment key columns and `agent_certs.issuer_id/serial`** are not in V2; they arrive in V3 in session 2 as the D-15 block describes ("gains").
+- **`TOKEN_TTL_MIN`** (default 60 s) is the test-only floor required by master section 3.3; the 900 s cap is checked in config, in `token.New`, and again in `Issue`.
+- **No clock skew allowance, no `nbf`** in tokens (profile). `iat` is truncated to whole seconds.
+- Integration tests use the shared compose database and delete the rows they create (migration role, test setup only). The compose `piko-jwt` key is only read and signed with; rotation tests (session 4) must use a throwaway key.
+- **Image tags used by `make test-integration`**: unchanged from session 0 (`postgres:18.7-alpine`, `openbao/openbao:2.7.3`, `flyway/flyway:11.20.3-alpine`, `alpine:3.22` to read the token volumes). In this sandbox Docker Hub returned 429 for postgres and alpine and the ECR mirror returned "Data limit exceeded" for several minutes; a retry loop got them.
+- Go: `go1.25.5` through `GOTOOLCHAIN=auto` (sandbox default go1.24.7). staticcheck 2026.2.2.
+
+### Open items from session 1
+
+- Separate events database (`EVENTS_DATABASE_URL`) and its migration location.
+- Kubernetes auth login (`K8sLogin`) is implemented and parsed, but only unit-level reasoning covers it; there is no kubernetes auth method in compose.
+- `govulncheck` has not run anywhere yet.
