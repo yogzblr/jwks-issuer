@@ -18,7 +18,8 @@ for img in postgres:18.7-alpine openbao/openbao:2.7.3 flyway/flyway:11.20.3-alpi
 done
 . ./.generated/secrets.env
 DC="docker compose --env-file .env.example --env-file .generated/secrets.env -f docker-compose.yml -f docker-compose.itest.yml"
-$DC up -d postgres flyway openbao openbao-init
+$DC up -d postgres openbao openbao-init
+$DC up -d --force-recreate flyway   # always re-run: applies new migration files to an existing volume
 i=0
 while :; do
   fl=$($DC ps -a --format '{{.Service}}|{{.State}}|{{.ExitCode}}' | tr '\n' ' ')

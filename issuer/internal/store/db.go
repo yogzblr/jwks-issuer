@@ -20,8 +20,8 @@ import (
 // Schema window compiled into the binary: the service requires the latest applied Flyway version
 // to be within [MinSchema, MaxSchema]. Raise MaxSchema when a release needs a newer migration.
 const (
-	MinSchema = 2
-	MaxSchema = 2
+	MinSchema = 3
+	MaxSchema = 3
 )
 
 // DB wraps the connection pool.

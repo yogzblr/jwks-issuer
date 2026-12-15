@@ -2,11 +2,20 @@ package testutil
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/yogzblr/jwks-issuer/issuer/internal/store"
+	"github.com/yogzblr/jwks-issuer/issuer/internal/uuidx"
 )
 
 // IntEnv holds the settings of the integration environment (compose postgres and openbao).
@@ -59,4 +68,68 @@ func (e IntEnv) Clean(t testing.TB, tables ...string) {
 			t.Fatalf("clean %s: %v", tb, err)
 		}
 	}
+}
+
+// SchemaDB creates an isolated PostgreSQL schema in the integration database, applies the shipped migrations to it
+// with the migration role (the same SQL files Flyway applies to the compose database), and returns a store that
+// connects with the runtime role (no DDL) and the schema on its search_path. The schema is dropped at cleanup, so
+// packages can run in parallel without touching each other's rows.
+func (e IntEnv) SchemaDB(t testing.TB) *store.DB {
+	t.Helper()
+	ctx := context.Background()
+	name := "t_" + strings.ReplaceAll(uuidx.New4(), "-", "")[:20]
+	m := e.Migrate(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := m.Exec(ctx, sql); err != nil {
+			t.Fatalf("schema setup: %v\nSQL: %.200s", err, sql)
+		}
+	}
+	rcfg, err := pgconn.ParseConfig(e.RuntimeURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`CREATE SCHEMA ` + name)
+	files, _ := filepath.Glob(filepath.Join(migrationsDir(t), "V*.sql"))
+	sort.Slice(files, func(i, j int) bool { return versionOf(files[i]) < versionOf(files[j]) })
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`SET search_path TO ` + name + `; ` + string(b))
+	}
+	exec(`SET search_path TO public`)
+	exec(`GRANT USAGE ON SCHEMA ` + name + ` TO ` + rcfg.User)
+	exec(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ` + name + ` TO ` + rcfg.User)
+	exec(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ` + name + ` TO ` + rcfg.User)
+	sep := "?"
+	if strings.Contains(e.RuntimeURL, "?") {
+		sep = "&"
+	}
+	db, err := store.Open(ctx, e.RuntimeURL+sep+"search_path="+name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		db.Close()
+		c, err := pgx.Connect(context.Background(), e.MigrateURL)
+		if err == nil {
+			_, _ = c.Exec(context.Background(), `DROP SCHEMA `+name+` CASCADE`)
+			_ = c.Close(context.Background())
+		}
+	})
+	return db
+}
+
+func migrationsDir(t testing.TB) string {
+	t.Helper()
+	_, file, _, _ := runtime.Caller(0)
+	return filepath.Join(filepath.Dir(file), "..", "..", "migrations")
+}
+
+func versionOf(p string) int {
+	var v int
+	_, _ = fmt.Sscanf(filepath.Base(p), "V%d__", &v)
+	return v
 }
