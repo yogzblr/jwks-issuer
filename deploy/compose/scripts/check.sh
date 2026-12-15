@@ -105,12 +105,19 @@ expect "token request with the same certificate but a wrong credential" 401 "$(c
 expect "second enrollment of the same certificate is 409" 409 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $(svc svc-enroll -d '{"tenant_id":"payments","cluster":"k8","kind":"tenant","max_uses":2}' $SVC/enrollment-tokens | jget token)" -d "{\"agent_uuid\":\"$(python3 -c 'import uuid; print(uuid.uuid4())')\"}" $LB/proxy/k8/v1/enroll)"
 curl -s http://localhost:19090/.well-known/jwks.json >/dev/null 2>&1; JW=$($DC exec -T piko-k8 wget -qO- http://issuer:8081/.well-known/jwks.json 2>/dev/null)
 echo "$JW" | python3 -c "import json,sys; k=json.load(sys.stdin)['keys']; assert k and all(x['kty']=='EC' and x['crv']=='P-256' and x['alg']=='ES256' for x in k)" 2>/dev/null && pass "JWKS served to Piko: EC P-256 ES256 keys only" || fail "JWKS" "$JW"
+# K-1: the agent always sends x-piko-tenant-id (--tenant-id piko-jwt), which Piko accepts only if the id is listed under
+# upstream.tenants; with upstream.auth alone it answers "401 unknown tenant" and the tunnel never comes up.
 # A hand-made piko agent with the issued JWT must be accepted by the compose piko-k8 and carry traffic to the echo backend.
 docker rm -f piko-itest-agent >/dev/null 2>&1
-docker run -d --rm --name piko-itest-agent --network $NET piko-compose/piko:5582231 agent http orders-api echo:9000 --connect.url http://piko-k8:8001 --connect.token "$JWT" >/dev/null
+docker run -d --rm --name piko-itest-agent --network $NET piko-compose/piko:5582231 agent http orders-api echo:9000 --connect.url http://piko-k8:8001 --connect.tenant-id piko-jwt --connect.token "$JWT" >/dev/null
 i=0; code=000; until [ "$code" = 200 ] || [ $i -ge 12 ]; do i=$((i+1)); sleep 1; code=$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: orders-api' http://127.0.0.1:18000/ 2>/dev/null); done
 expect "piko-k8 accepted the issued JWT: traffic to endpoint orders-api reaches echo" 200 "$code"
 docker rm -f piko-itest-agent >/dev/null 2>&1
+# Fail closed (upstream.tenants has no open default tenant): an agent that names the tenant but presents no token is refused.
+i=0; until [ "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: orders-api' http://127.0.0.1:18000/ 2>/dev/null)" != 200 ] || [ $i -ge 15 ]; do i=$((i+1)); sleep 1; done
+docker run -d --rm --name piko-itest-agent-notoken --network $NET piko-compose/piko:5582231 agent http orders-api echo:9000 --connect.url http://piko-k8:8001 --connect.tenant-id piko-jwt >/dev/null
+sleep 4; expect "an agent with the tenant id but no token is refused by piko-k8 (no listener: 502)" 502 "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: orders-api' http://127.0.0.1:18000/ 2>/dev/null)"
+docker rm -f piko-itest-agent-notoken >/dev/null 2>&1
 # A token for another endpoint is refused by Piko (piko.endpoints): the same JWT cannot listen for 'billing-api'.
 docker run -d --rm --name piko-itest-agent2 --network $NET piko-compose/piko:5582231 agent http billing-api echo:9000 --connect.url http://piko-k8:8001 --connect.token "$(curl -s --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -X POST $LB/proxy/k8/v1/token | jget access_token)" >/dev/null
 sleep 4; expect "a JWT without the endpoint in piko.endpoints is refused by Piko (no listener: 502 from the proxy)" 502 "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: billing-api' http://127.0.0.1:18000/ 2>/dev/null)"

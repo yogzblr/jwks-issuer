@@ -2,7 +2,7 @@
 # (or the generated copy with vendor/, see deploy/compose/scripts/prepare-agent.sh).
 # Base image digests are not pinned here because the sandbox could not resolve them; pin
 # golang by digest in a real pipeline (see docs/NOTES.md, session 6).
-FROM golang:1.25.5-alpine3.22 AS build
+FROM golang:1.26.12-alpine AS build
 ARG VERSION=0.1.0
 WORKDIR /src
 COPY . .

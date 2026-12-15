@@ -1,7 +1,7 @@
 # piko-issuer image: static binary on distroless (no shell, no package manager), non-root, read-only root filesystem.
 # Build context: the issuer/ directory. If a vendor/ directory exists (see deploy/compose/scripts/prepare-issuer.sh) it is used
 # instead of downloading modules, for networks that cannot reach the Go proxy from inside a build.
-FROM golang:1.25.5 AS build
+FROM golang:1.26.12 AS build
 WORKDIR /src
 COPY . .
 ARG VERSION=dev

@@ -1,12 +1,12 @@
 module github.com/yogzblr/jwks-issuer/agent
 
-go 1.25.5
+go 1.26.12
 
 require (
 	github.com/andydunstall/piko v0.10.2-0.20261025101016-558223199257
 	github.com/gorilla/websocket v1.5.3
 	github.com/prometheus/client_golang v1.24.1
-	golang.org/x/net v0.57.0
+	golang.org/x/net v0.64.0
 )
 
 require (
@@ -19,8 +19,8 @@ require (
 	github.com/prometheus/procfs v0.21.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.28.0 // indirect
-	golang.org/x/sync v0.22.0 // indirect
-	golang.org/x/sys v0.47.0 // indirect
-	golang.org/x/text v0.40.0 // indirect
+	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 	google.golang.org/protobuf v1.36.11 // indirect
 )

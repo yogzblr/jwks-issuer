@@ -3,10 +3,13 @@
 # block here; the NetworkPolicy and Istio policy in deploy/k8s/piko-proxy-access.yaml are the control.
 # Never use a file:// JWKS (it does not reload). Start the issuer before Piko.
 upstream:
-  auth:
-    issuer: https://issuer.example.com          # must equal ISSUER_URL (the token iss)
-    audience: piko-k8                           # must equal the audience CLUSTERS gives this cluster (k8=piko-k8)
-    jwks:
-      endpoint: http://piko-issuer-jwks.piko-issuer.svc:8081/.well-known/jwks.json
-      cache_ttl: 10m                            # JWKS_CACHE_TTL of the issuer must equal this
-      timeout: 5s
+  tenants:
+    # x-piko-tenant-id (agent --tenant-id) must be listed here; upstream.auth alone refuses it with "unknown tenant" (K-1).
+    - id: piko-jwt
+      auth:
+        issuer: https://issuer.example.com          # must equal ISSUER_URL (the token iss)
+        audience: piko-k8                           # must equal the audience CLUSTERS gives this cluster (k8=piko-k8)
+        jwks:
+          endpoint: http://piko-issuer-jwks.piko-issuer.svc:8081/.well-known/jwks.json
+          cache_ttl: 10m                            # JWKS_CACHE_TTL of the issuer must equal this
+          timeout: 5s

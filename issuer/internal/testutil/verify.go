@@ -2,7 +2,6 @@ package testutil
 
 import (
 	"bytes"
-	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/sha256"
@@ -57,8 +56,8 @@ func ParseJWKS(data []byte) (map[string]*ecdsa.PublicKey, error) {
 		if err1 != nil || err2 != nil || len(xb) != 32 || len(yb) != 32 {
 			return nil, fmt.Errorf("jwks: key %q has bad coordinates", k.Kid)
 		}
-		pub := &ecdsa.PublicKey{Curve: elliptic.P256(), X: new(big.Int).SetBytes(xb), Y: new(big.Int).SetBytes(yb)}
-		if _, err := ecdh.P256().NewPublicKey(append(append([]byte{4}, xb...), yb...)); err != nil { // checks the point is on the curve
+		pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), append(append([]byte{4}, xb...), yb...)) // also checks the point is on the curve
+		if err != nil {
 			return nil, fmt.Errorf("jwks: key %q is not on the curve", k.Kid)
 		}
 		// kid must be the RFC 7638 thumbprint.
