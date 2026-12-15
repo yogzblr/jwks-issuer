@@ -210,3 +210,83 @@ What exists: key lifecycle with the pre-staged next key (`keyring/lifecycle.go`:
 ### Not built in this session (listed so nothing is implied)
 
 The Helm chart (`deploy/helm/piko-issuer`: Deployment, PodDisruptionBudget, NetworkPolicy, PeerAuthentication and AuthorizationPolicy objects, ServiceMonitor, PrometheusRule, dashboard, ExternalSecret stubs, Flyway Job hook), test H-01 and H-02 (they need the chart and a cluster with Istio), the backup and restore procedure with RPO and RTO, cosign signing, SBOM, a Renovate or Dependabot file, `promtool check metrics` (not installed here), and a separate events database. The master prompt's session 4 list does not include the chart; the design prompt does, so it remains open.
+
+## Session 5 (agent track): agent foundation (2026-12-15)
+
+### Phase 0: Piko SDK and a URL path prefix (D-12), resolved
+
+Source read at the pinned commit `5582231` (`client/upstream.go`, `pkg/websocket/conn.go`, `client/listener.go`) and confirmed by a test (`agent/internal/sdkcontract`, run against an `httptest` server that records the request path):
+
+- `Upstream.listenURL` copies `URL` and does `listenURL.Path += "/piko/v1/upstream/" + endpointID`. **A prefix is kept**: `https://h/proxy/k8` gives `wss://h/proxy/k8/piko/v1/upstream/<id>`. Decision: **use the SDK as is** (D-12 resolved in `docs/DECISIONS.md`).
+- **Trailing slash:** `https://h/proxy/k8/` would give `.../k8//piko/v1/...` (the SDK appends without cleaning). The agent normalizes the base URL (trims trailing slashes) before handing it to the SDK and before building token and enroll URLs. The test pins the SDK behavior so a change shows up.
+- Other SDK facts confirmed from source and relevant to the design:
+  - `Token` and `TenantID` become `Authorization: Bearer <token>` and `x-piko-tenant-id` on the websocket handshake only; the string is read on every (re)connect from the same `*Upstream`.
+  - **The SDK listener reconnects on its own with the same `Upstream`, hence the same (possibly expired) token.** The retryable codes are 408, 429, 500, 502, 503, 504 and transport errors; anything else (401, 403, 400 from the edge) is a non-retryable error that makes `Accept` return an error. So the agent must treat an `Accept` error as "mint a new token, build a new `Upstream`, new `Listen`" (P-10) and must never rely on the SDK's reconnect after the token expired.
+  - `ProxyURL` is applied through gorilla/websocket `Dialer.Proxy`, so an HTTP proxy uses CONNECT.
+  - A non-retryable handshake error has the message `"<status>: <err>"`; for a JSON body the SDK replaces the error text with the `error` field. The status code is only available inside the string; session 6 parses it to tell edge 400/403 (certificate problem) from 401.
+- The SDK module pulls in `go.uber.org/zap`, `gorilla/websocket` (BSD-2), `andydunstall/yamux` (MPL-2.0, D-10 exception, `agent/` only) and others; `make licenses` shows them.
+
+### Layout and decisions (session 5)
+
+`agent/internal/`: `exit` (codes 0, 1, 78), `redact` (`Secret` prints a placeholder through every formatting path), `logging`, `config` (flags, `PIKO_*`, validation), `tlsreload`, `credstore` (`file`, `k8s-secret`, `Memory` for tests), `tokenclient` (`Mint`, `Enroll`), `enroll` (`Bootstrap`), `app` (wiring, returns the exit code), `sdkcontract` (P-15). Test helpers (not shipped): `agent/test/fakebackend` (fake edge), `agent/test/fakek8s` (fake Kubernetes API), `agent/test/pki`.
+
+- **Flag parsing uses the standard library** (`flag`). `--enrollment-token=x` gives `unknown flag --enrollment-token` and never echoes the value. Flags added beyond the prompt table (each with its `PIKO_` variable): `--proxy-auth-file`, `--agent-uuid`, `--version`. `--endpoint-id` and `--endpoint-url` are not required with `--enroll-only`.
+- **Proxy:** `--proxy` accepts `http` and `socks5` (what `gorilla/websocket`, used by the SDK, can dial). Credentials in the URL exit 78. `HTTPS_PROXY`/`NO_PROXY` (and lower case) are used only when `--proxy` is unset (`x/net/http/httpproxy`).
+- **Enrollment token:** read from `PIKO_ENROLLMENT_TOKEN` once, then `os.Unsetenv` (tested with a child process). Both sources set is refused in config. Format checks happen only when no credential exists, so with a stored credential the token file is never read (tested).
+- **Credential store interface** differs slightly from the prompt text, same behavior: `Load() Record{AgentUUID, Credential}`, `SaveUUID` (returns the UUID now stored; a sibling's if it won), `SaveCredential` (returns the stored value and whether it was ours), `Probe`, `Shared`, `CacheCredential`. The file store keeps the UUID in `<credential-file>.uuid`, created with an exclusive `link`, so replicas on one volume converge; the credential is written temp + fsync + rename, mode 0600. `Shared()` is true for the file store (a `409 replicated` waits for the credential file; on a volume that is not shared it times out and exits 78). The Kubernetes store follows the prompt (GET, dry-run PATCH probe, PUT with `resourceVersion`, 3 attempts on conflict, a filled key means use theirs, projected token re-read per request, one retry on 5xx and network errors).
+- **Credential caching:** the file is re-read on every renewal; the Kubernetes store is read at start and again only after a `401` (tested: 5 renewals make 1 GET; a 401 after rotation makes exactly one more).
+- **Token lifetime:** `expires_at` minus a 1 s guard; if `expires_in` disagrees by more than 60 s, `expires_in` from receipt is used and a warning is logged. Redirects are never followed.
+- **Edge versus issuer:** `403` with `application/json` is `Revoked`; `403`, `495`, `496` or `400` without JSON, and TLS verification or alert errors, are `Edge` (certificate problem); error texts carry only the kind and status, never a body.
+- **Exit codes in enrollment:** `400/401/403` and an edge answer: 78; `409`: 78 (or wait, for `replicated` on a shared store; timeout 78 naming the reset); network, 5xx and 429 retry with backoff and `Retry-After` until `--enroll-timeout`, then 1; a credential that cannot be saved after a successful enrollment: 1 with a message that a reset and a new key are needed; an unreadable file-store location: 78.
+- **The fake edge** checks `409` (certificate already enrolled) before consuming the one-time key, so replicas that share one key and one certificate get `409`, as D-15 describes. The real order is the issuer track's (session 3); confirm it in session 7 (E-20).
+
+### Session 5 results (what was run)
+
+| Command | Result |
+|---|---|
+| `cd agent && go test -race -count=1 ./...` | all packages pass |
+| `staticcheck ./...` (2026.2.2), `go vet ./...`, `gofmt -l` | clean |
+| `make licenses` | passes: piko (MIT), gorilla/websocket (BSD-2), zap and multierr (MIT), x/net, x/sync, x/text (BSD-3), **yamux (MPL-2.0) listed as the D-10 exception, agent only**; issuer and test/e2e have none |
+| `sh scripts/ci.sh` (`make verify`) | ok; `govulncheck` **skipped**: `vuln.go.dev` is blocked by the sandbox proxy |
+| P-tests covered with the fake edge only | P-01, P-02, P-03, P-05 (token-call half), P-09 (re-read half), P-14 and P-26 (enrollment and enroll-only output), P-15, P-17 to P-20, P-21 (classification half), P-24 to P-27, P-28 to P-32, P-33 (token and enroll paths; SDK half in `sdkcontract`), P-34, P-35 to P-40 |
+| Left for session 6 (need the tunnel manager) | P-04 (tunnel stays up during a reload), P-05 (Piko half), P-06 to P-08, P-09 (three 401s exit 78), P-10 to P-13, P-16, P-21 (backoff loop), P-22, P-23, P-32 (metrics part) |
+
+## Session 6 (agent track): agent tunnel, forwarding, image (2026-12-15)
+
+What exists now: `agent/internal/tunnel` (manager, wrapper listener, state machine), `forward` (reverse proxy), `status` (health, readiness, Prometheus), `app.RunTunnel` (wiring), `agent/Dockerfile`, `agent/docs/{README,runbook}.md`, `agent/deploy/{k8s,docker}`, the compose profile `agents` (services `piko-static`, `agent-static`), `make agent-image`, `make agent-smoke`, and test helpers `agent/test/{pikoserver,statickeys}`.
+
+### Findings about Piko at `5582231` (measured against the real binary, not assumed)
+
+1. **A tenant selector needs `upstream.tenants`.** Piko's multi-tenant verifier refuses any non-empty `x-piko-tenant-id` with `unknown tenant` (a `401` to the agent) unless that id is listed under `upstream.tenants`; with only `upstream.auth` (the "default tenant") a request that **carries** the header is refused, and a request that carries none is accepted. The prompt makes `--tenant-id piko-jwt` mandatory, so every Piko server the agent talks to must be configured with `upstream.tenants: [{id: piko-jwt, auth: {...}}]`. **The session 0 compose files `deploy/compose/piko/server-k8.yaml` and `server-agent.yaml` use `upstream.auth` and would therefore reject this agent.** Not changed here (issuer track owns the JWKS side of those files and session 4 adds `deploy/piko/values-auth.yaml`). **Action for the person and for sessions 4 and 7:** move `upstream.auth` into `upstream.tenants[0].auth` (id `piko-jwt`) in both compose Piko configs and in `values-auth.yaml`, or accept an agent that sends no tenant header. The `agents` profile uses its own generated config with tenants (`deploy/compose/.generated/static/piko-static.yaml`). Recorded in the runbook.
+2. **GoAway costs one request per renewal.** When the agent retired the old listener with `Close()` (GoAway) at handoff, the real Piko server answered exactly one request per renewal with `502 {"error":"upstream unreachable"}`: Piko only learns the session is gone when it next dials it (`upstream.ErrGone`), removes it then, and does **not** retry the failed request. Measured: 7 failures in 300 requests over 7 renewals. The agent therefore does **not** send GoAway at handoff. The old session keeps serving (Piko balances across both), and is closed once none of its connections is serving a request (checked every 25 ms, two idle looks) or after `--drain-timeout`. A connection counts as busy from the moment it is accepted until the server reports it idle, so a stream whose request has not arrived yet is not cut. With this, P-06 shows zero failures (below). A sub-millisecond race remains (Piko opening a stream in the instant we close an idle session); it was not observed in 3 full runs. This differs from Prompt 2 section 4.4 step 3 ("Close() the old listener and Shutdown() it after the drain timeout"); the prompt's own premise is "without losing requests beyond a measured window", and the measured window with GoAway was one request per renewal. GoAway is still sent at shutdown and at the token's `exp` (so the SDK never reconnects with an expired token).
+3. **The SDK reconnects by itself with the same token** (see session 5 notes). The agent closes its own side at `exp` (`Close()` cancels the SDK's reconnect), so an expired token is never presented. If the SDK gives up (non-retryable error), `Accept` fails and the manager mints a fresh token and opens a new listener at once (tested with a real Piko restart: P-10).
+4. **Piko disconnects the client at the token's `exp`** (the JWT `exp` is whole seconds; the issuer's `expires_at` may be up to 1 s later). Renewal at 60 % leaves a wide margin.
+5. A Piko server that is down for longer than a token's life: renewals mint tokens fine but cannot connect; the old listener is closed at `exp`; when Piko is back the next attempt (backoff, at most 60 s) connects with a fresh token. Measured with a 4 s token and a 6 s outage: traffic resumed with every listener using a different token.
+
+### Decisions and deviations (session 6)
+
+- **No `LimitListener`.** The connection cap (`--max-connections`) is a semaphore in the manager, released when a stream closes, because the cap and the "busy" accounting need the same per-connection wrapper.
+- **First token:** the token returned by enrollment is used for the first listener (no second mint); a replica that adopted a sibling's credential mints its own.
+- **Boot:** a first-token failure is retried with backoff for `--enroll-timeout` (default 5 m), then exit 1, rather than failing at once (Prompt 2 4.4 step 1 says synchronous failure is fatal): a JSON `403` at boot enters `Revoked` and polls instead of exiting (a restart loop would only hammer the issuer). A Piko `401` on the first connect is exit 78; other first-connect failures exit 1.
+- **Token HTTP client** uses a new connection per call (`DisableKeepAlives`): calls are minutes apart, a renewed certificate is offered at once, and no idle connection lingers. Found by test P-04, which saw the old serial on a reused connection.
+- **`/readyz`** also needs the active token to have more than 20 % of its life left, as specified; in static mode the token has no known expiry and counts as full.
+- **Version** `0.1.0` (set with `-ldflags` in the image).
+- **Image:** `golang:1.25.5-alpine3.22` build stage, `scratch` runtime with the CA bundle, user `65532:65532`, no shell, `/var/lib/piko-tunnel` created owned by 65532 (the only writable path). Base images are **not pinned by digest** (Prompt 2 asks for it; the sandbox pulled by tag through a mirror; pin in a real pipeline). cosign and SBOM are **not done** (no signing key or tool here); recorded as open.
+- **Compose `agents` profile** (appended to `docker-compose.yml`, nothing else changed): `piko-static` (Piko at the pinned commit, config with one static ES256 key generated by `agent/test/statickeys`, private key discarded, published on `127.0.0.1:18020`) and `agent-static` (read-only rootfs, caps dropped, static auth mode, token file mounted read-only). JWT mode against the real issuer is session 7.
+
+### Session 6 results (what was run)
+
+Real-Piko tests use `PIKO_BIN` = a binary built from commit `5582231` (`go build .` in the cloned source); without it they **skip with a message** (`make verify` in an environment without the binary reports them as skipped).
+
+| Test | Result |
+|---|---|
+| P-06 with the prompt's 30 s token lifetime (`PIKO_P06_LIFETIME=30s`, 90 s, `-race`) | 1800 requests, **0 failed**, longest gap between successes 74 ms, 6 listeners opened (5 renewals) |
+| P-06 default (12 s lifetime, 3 lifetimes = 36 s), run 4 times | 720 requests each, 0 failed in the last 3 runs; the first run (before the busy-from-accept change) had 1 failure of 720 |
+| P-04 (certificate replaced while the tunnel is up) | next token call offers the new serial, requests never fail, one reload |
+| P-05 (CONNECT proxy for the Piko leg; token leg tested in `tokenclient`) | the proxy sees exactly the CONNECT to the Piko address |
+| P-10 (Piko outage longer than a token) | resumes; no token reused for a new listener |
+| P-11 (static mode, real Piko) | traffic flows, migration warning logged, no token call, token not logged |
+| Whole agent vs real Piko (enroll, tunnel, status endpoints, canary scan of logs and metrics, clean stop) | exit 0, no secret in any output |
+| P-07, P-08, P-09, P-13, P-21 (loop), P-22 | unit tests with a fake listener and minter (`internal/tunnel`), including 1000 renewals with no goroutine or descriptor growth |
+| P-12 | forwarder tests: path, query, Host, platform headers, 8 MB POST, streaming/SSE (first event not buffered), WebSocket, backend down (502, generic body), slow backend, https backend verification |
+| P-23 | `internal/status` tests |

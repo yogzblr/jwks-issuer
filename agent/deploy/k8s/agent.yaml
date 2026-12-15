@@ -1,0 +1,102 @@
+# Example: one replicated agent identity. Replicas share one credential Secret, one UUID and one
+# credential. Create the (empty) Secret and run the enrollment Job first; the Deployment only renews.
+apiVersion: v1
+kind: ServiceAccount
+metadata: { name: acme-gw-agent }
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Secret
+metadata: { name: acme-gw-credential }
+type: Opaque
+data: {}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: { name: acme-gw-credential }
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["acme-gw-credential"]   # one Secret; "create" cannot be limited by name and is not granted
+    verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: { name: acme-gw-credential }
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: acme-gw-credential }
+subjects: [{ kind: ServiceAccount, name: acme-gw-agent }]
+---
+apiVersion: batch/v1
+kind: Job
+metadata: { name: acme-gw-enroll }
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: acme-gw-agent
+      automountServiceAccountToken: true
+      containers:
+        - name: enroll
+          image: registry.example.com/piko-tunnel@sha256:REPLACE
+          args: ["--enroll-only"]
+          env:
+            - { name: PIKO_PIKO_URL, value: "https://piko.example.com/proxy/k8" }
+            - { name: PIKO_TENANT_ID, value: piko-jwt }
+            - { name: PIKO_MTLS, value: "true" }
+            - { name: PIKO_MTLS_DIR, value: /etc/piko/mtls }
+            - { name: PIKO_CREDENTIAL_STORE, value: k8s-secret }
+            - { name: PIKO_CREDENTIAL_SECRET_NAME, value: acme-gw-credential }
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            - { name: PIKO_ENROLLMENT_TOKEN, valueFrom: { secretKeyRef: { name: acme-gw-enroll, key: token } } }
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, runAsNonRoot: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: mtls, mountPath: /etc/piko/mtls, readOnly: true }]
+      volumes:
+        - name: mtls
+          secret: { secretName: acme-gw-mtls, defaultMode: 0400 }   # whole Secret as a directory, never subPath
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: acme-gw-agent }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: acme-gw-agent } }
+  template:
+    metadata: { labels: { app: acme-gw-agent } }
+    spec:
+      serviceAccountName: acme-gw-agent
+      automountServiceAccountToken: true     # only this pod needs it, for the one Secret
+      terminationGracePeriodSeconds: 60      # at least drain-timeout + 30 s
+      containers:
+        - name: agent
+          image: registry.example.com/piko-tunnel@sha256:REPLACE
+          env:
+            - { name: PIKO_PIKO_URL, value: "https://piko.example.com/proxy/k8" }
+            - { name: PIKO_TENANT_ID, value: piko-jwt }
+            - { name: PIKO_ENDPOINT_ID, value: acme-gw }
+            - { name: PIKO_ENDPOINT_URL, value: "http://acme-gw.default.svc:3000" }
+            - { name: PIKO_MTLS, value: "true" }
+            - { name: PIKO_MTLS_DIR, value: /etc/piko/mtls }
+            - { name: PIKO_CREDENTIAL_STORE, value: k8s-secret }
+            - { name: PIKO_CREDENTIAL_SECRET_NAME, value: acme-gw-credential }
+            - { name: POD_NAMESPACE, valueFrom: { fieldRef: { fieldPath: metadata.namespace } } }
+            - { name: PIKO_DRAIN_TIMEOUT, value: 30s }
+          ports: [{ name: metrics, containerPort: 9100 }]
+          livenessProbe: { httpGet: { path: /healthz, port: metrics }, periodSeconds: 10 }
+          readinessProbe: { httpGet: { path: /readyz, port: metrics }, periodSeconds: 5 }
+          resources: { requests: { cpu: 50m, memory: 32Mi }, limits: { cpu: 500m, memory: 128Mi } }
+          securityContext: { readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, runAsNonRoot: true, capabilities: { drop: [ALL] } }
+          volumeMounts: [{ name: mtls, mountPath: /etc/piko/mtls, readOnly: true }]
+      volumes:
+        - name: mtls
+          secret: { secretName: acme-gw-mtls, defaultMode: 0400 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: acme-gw-agent-metrics }
+spec:
+  podSelector: { matchLabels: { app: acme-gw-agent } }
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{ namespaceSelector: { matchLabels: { name: monitoring } } }]
+      ports: [{ port: 9100 }]

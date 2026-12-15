@@ -39,3 +39,12 @@ e2e-down:
 test-integration:
 	deploy/compose/scripts/itest-up.sh
 	. deploy/compose/.generated/itest.env && cd issuer && go test -race -count=1 ./...
+
+# Session 6 (agent track): build the agent image and run the static-key smoke test of the "agents" profile.
+.PHONY: agent-image agent-smoke
+agent-image:
+	deploy/compose/scripts/prepare-agent.sh
+	docker build -t piko-compose/agent:dev deploy/compose/.generated/agent-src
+
+agent-smoke:
+	deploy/compose/scripts/agent-smoke.sh
