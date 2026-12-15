@@ -43,7 +43,7 @@ Base URL `--token-url` (default `--piko-url`, which already ends in `/proxy/<clu
 - `401` unknown, expired, exhausted or already used key (indistinguishable); `400` malformed UUID; `403` not allowed (certificate not registered, wrong tenant, UUID owned by another certificate; the body never says which); `409` this certificate is already enrolled (body `{"error":"already_enrolled","agent_kind":"single|replicated"}`); `429`.
 - The key may be a one-time token or a reusable per-tenant key; the agent handles both the same way.
 
-The agent never sends edge headers or secrets (`X-Client-*`, `X-Piko-Cluster`, and so on are added by NGINX from the path and the LB). It **may** send `X-Piko-Tenant-Id` (its `--tenant-id`) and `X-Piko-Endpoint-Id` as informational values; the issuer cross-checks them and refuses a mismatch, and they are never authority.
+The agent never sends edge headers or secrets (`X-Client-*`, `X-Piko-Cluster`, and so on are added by NGINX from the path and the LB). It **never** sends `X-Piko-Tenant-Id`: `--tenant-id` is the Piko selector (`piko-jwt`), not the customer tenant, and the issuer refuses a header that differs from the agent's registry tenant (K-4). It **may** send `X-Piko-Endpoint-Id` (the endpoint it registers, which must be among its assigned endpoints) as an informational value; the issuer cross-checks it and refuses a mismatch, and it is never authority.
 
 ## 3. Command line and environment
 
@@ -55,7 +55,7 @@ Every flag has an environment variable (the name is the flag in upper case with 
 | `--endpoint-url` | yes | Local service to forward to, `http(s)://host:port` |
 | `--piko-url` | yes | Base URL through the edge **including the cluster path**, for example `https://piko.example.com/proxy/k8` (`http` only with `--allow-insecure-piko`, tests only) |
 | `--token-url` | no | Base URL for `/v1/token` and `/v1/enroll` (same cluster path); default `--piko-url` |
-| `--tenant-id` | yes | Value sent as `x-piko-tenant-id` |
+| `--tenant-id` | yes | Piko tenant selector, sent to Piko only as `x-piko-tenant-id`; never sent to the issuer |
 | `--proxy` | no | Forward proxy for **all outbound traffic** (Piko and token calls) |
 | `--mtls` | no, `false` | `true` presents a client certificate |
 | `--mtls-dir` | if `--mtls=true` | Folder with `tls.crt`, `tls.key`, optional `ca.crt` |
@@ -265,7 +265,7 @@ Initialise git in the working folder (`git init -b main`, `.gitignore`, first co
 | P-39 | Three simulated replicas against one fake API server and one fake enroll backend: exactly one enrollment reaches the backend as `200`, the others end with the same credential and UUID |
 | P-40 | A `400` or `403` on enroll exits 78 with a clear message, does not poll, and does not log the key, the credential or the UUID's owner |
 | P-33 | Cluster path: with `--piko-url https://h/proxy/k8` the token call goes to `/proxy/k8/v1/token`, the enroll call to `/proxy/k8/v1/enroll` and the tunnel upgrade to `/proxy/k8/piko/v1/upstream/<endpoint>` (verified against a fake edge that records paths); a URL with a trailing slash behaves the same; the Phase 0 finding about the SDK is recorded in `docs/NOTES.md` |
-| P-34 | Optional informational headers: `X-Piko-Tenant-Id` equals `--tenant-id`; no `X-Client-*` or `X-Piko-Cluster` header is ever sent by the agent |
+| P-34 | Headers to the issuer: the agent never sends `X-Piko-Tenant-Id`, `X-Client-*` or `X-Piko-Cluster` (on `/v1/token` and `/v1/enroll`); `X-Piko-Endpoint-Id` is the only informational header. A fake issuer that behaves like the real one (403 `tenant_header_mismatch`) lets enroll and repeated renewals succeed with `--tenant-id piko-jwt` and the registry tenant `payments` |
 | P-22 | 1,000 renewals: no goroutine or descriptor leak; renewals across 100 simulated agents are spread by jitter, not synchronized |
 | P-23 | `/readyz` and `/healthz` behave as in section 5 (liveness independent of the backend) |
 | P-24 | Enrollment token from `PIKO_ENROLLMENT_TOKEN` enrolls exactly as the file does (same request, credential written atomically with mode 0600, token not used on the next start); `os.Unsetenv` is called (a child process spawned by the test does not see it) |

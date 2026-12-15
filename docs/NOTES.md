@@ -352,3 +352,56 @@ All 71 issuer skips in stage A are `SKIPPED: integration environment not set`; i
 - `make verify` also exposed that `issuer/internal/deploylint` still linted the old `upstream.auth` shape after the K-1 change. Test wrong, not a control: it now reads `upstream.tenants[piko-jwt].auth`, applies the same rules (issuer, audience per cluster, JWKS endpoint, cache_ttl, timeout, no `file://`, no `proxy.auth`, no proxy audience), additionally fails when the tenant is missing or when `upstream.auth` is set, and a baseline document proves each bad case fails for its own reason.
 - After the change: `make test-integration` passes, `make e2e-up`, `make e2e` (34 checks) and `make agent-smoke` pass with the rebuilt images, and `go test -race -count=3 ./...` in `agent` passed once more (the P-06 flake did not recur; item 3 stays open).
 - Still open: images are tag-pinned (K-3), `docs/design/*.pdf` unchecked.
+
+## Finding K-4: the agent sent the Piko selector as `X-Piko-Tenant-Id` (found 2026-12-16)
+
+- **Defect.** The token client set `X-Piko-Tenant-Id` to `--tenant-id` (`piko-jwt`, the Piko tenant selector) on `/v1/enroll` and `/v1/token`. The issuer cross-checks that header with the agent's registry tenant (for example `payments`) and answers `403 tenant_header_mismatch`. Enrollment never compares the header, so the first token worked; the first renewal was refused (`Revoked` state in the agent) and Piko dropped the tunnel at `exp`. The renewal tests used fakes that did not compare the header, and the earlier validation exercised only the first token.
+- **Fix** (`agent/`): the token client has no tenant field and never sends `X-Piko-Tenant-Id`; `app.go` no longer wires it. The selector goes to Piko only (`tunnel.Config.TenantID`). The issuer's cross-check is unchanged.
+- **`X-Piko-Endpoint-Id` kept.** The agent registers `--endpoint-id`; the issuer's `Assigned` list holds the endpoints written at enrollment from the registry row or the tenant default (`edge/enroll.go`), shared by all replicas of a replicated agent (one certificate, one agent id). The soak agent (`orders-api`, an explicit assignment of agent-a) renews cleanly. A configured endpoint that is not assigned is refused by Piko anyway (the token lacks it). No doubt found, so it stays.
+- **Tests.** `fakebackend.Fake.RealTenant` makes the fake issuer behave like the real one. `tokenclient`: `TestRenewalWithPikoSelectorConfigured` (enroll, then renew twice with `--tenant-id piko-jwt` and real tenant `payments`) and P-34 (`TestHeaders`, now also on `/v1/enroll`: none of `X-Piko-Tenant-Id`, `X-Client-*`, `X-Lb-*`, `X-Piko-Cluster`). The tunnel test that asserted the old header (`TenantID: "piko-jwt"` on the token client, P-34 in `piko_test.go`) now asserts its absence: it encoded the defect. `deploy/compose/scripts/check.sh` (+4 PASS): a `/v1/token` call with `X-Piko-Tenant-Id: piko-jwt` is 403; with `payments` 200; with no tenant header 200; the real agent image enrolls and renews 3 times. `deploy/compose/scripts/agent-renewal.sh [N]` runs the real agent (mTLS, `--tenant-id piko-jwt`, cert of tenant `payments`) through the real LB, NGINX, gateway-sim and issuer to the real Piko, one request per second, until N renewals; `make e2e` now builds the agent image first.
+
+## Validation run 2 (2026-12-16, WSL2 Ubuntu 22.04, branch `fix/k4-tenant-header`)
+
+Base: the branch was cut from `fix/validation-2026-12-15` (094a9dd), not from `main`: `main` has neither the Validation run section, the K-1 Piko config fix nor the Go 1.26.12 pin that the prompt relies on. Not pushed. Logs: the session scratchpad (not committed). Toolchain: `go1.26.12` through `GOTOOLCHAIN` (the system `go` is 1.26.6 and switches by itself inside the modules); Docker 29.1.3, Compose 2.40.3; `~/.docker/config.json` is `{}` (kept from the first run, no change made now); `git status` clean at the start; Piko `5582231` built earlier into `/tmp/validation/piko` (source tree has only the untracked `vendor/` made by `prepare-piko.sh`).
+
+### Red, then green
+
+| Level | On the unfixed code | After the fix |
+|---|---|---|
+| `tokenclient` unit (fake issuer with the real cross-check) | `TestHeaders`: `forbidden header sent: X-Piko-Tenant-Id`; `TestRenewalWithPikoSelectorConfigured`: `renewal 1: token: HTTP 403 (revoked)` | pass |
+| Real agent, real stack, `agent-renewal.sh 5` (commit c8d05b9, image built from the unfixed source) | `renewals=1 renew_failures=1 requests=11 non_2xx=0 seconds=9`, agent log: `the issuer refused to mint a token (403) ... state Revoked`, FAILED | `renewals=5 renew_failures=0 requests=53 non_2xx=0 seconds=53`, ok |
+
+The unit red output is in commit 951c4ac's message context; the integration level is the compose stack rather than `issuer/internal/itest`: that module cannot import the agent (separate module, `internal/`), so the real agent code runs as the image. `make test-integration` therefore does not contain a K-4 test; `make e2e` does.
+
+### Results
+
+| Command | Result | Count | Time |
+|---|---|---|---|
+| `go version`, `docker version`, `docker compose version`, `git status` | go1.26.12 (via toolchain), Docker 29.1.3, Compose 2.40.3, clean | | |
+| `make build` | pass | | 17 s |
+| `make lint` | pass (gofmt, vet, staticcheck all ran) | | 4 s |
+| `make licenses` | pass | | 1 s |
+| `make test` (race) | pass | 36 packages ok; real-Piko tests skipped here because `PIKO_BIN` was unset (see below) | 22 s |
+| agent `go test -race -v ./...` with `PIKO_BIN` set, run 1 | pass | 149 pass, 0 fail, 0 skip | |
+| same, run 2 | **1 failure**: `TestRealPikoCertReloadWhileTunnelUp` (P-04), see below | 148 pass, 1 fail, 0 skip | |
+| `make verify` | pass; govulncheck: agent and test/e2e no vulnerabilities, issuer none affected (govulncheck built with Go 1.26.6, run under `GOTOOLCHAIN=go1.26.12`, so the standard-library scan used 1.26.12) | | 32 s |
+| `make e2e-up` | pass on the first try (no `already exists`) | | |
+| `make test-integration` | pass | 19 packages; `-v` re-run: 186 pass, 0 fail, 0 skip | 44 s |
+| `make e2e` | pass | 38 PASS, 0 FAIL (34 before; +3 header checks, +1 real-agent renewal) | 85 s |
+| `make agent-image`, `make agent-smoke` | pass | 5 ok lines + "agent smoke: ok" | |
+| renewal soak, real agent, `agent-renewal.sh 10` | pass | **10 renewals, 108 requests (one per second, 109 s), 0 non-2xx, 0 renewal failures**; token lifetime is the stack's test value 20 s (floor 10 s), not 60 s | 109 s |
+| P-06 `TestRealPikoRenewalContinuity` alone | pass | 720 requests, 0 failed, longest gap 75 ms, 6 listeners | 36 s |
+| P-06 in full agent suite, run 1 and run 2 | pass, pass | 720 requests, 0 failed, gap 74 ms | 36 s each |
+| `make e2e-down` | containers, network and volumes removed; the first call failed on `rm -rf .generated/certs` (root-owned files from certgen); fixed in `down.sh` and re-run; `docker ps -a` empty; nothing tracked under `.generated/` (ignored) | | |
+| `make nginx-test` | ALL PASS, but only after `e2e-down` (see below) | | 1 s |
+
+### Anything not as asked, and new findings
+
+- **`make nginx-test` ran last, not third.** Its stubs bind 127.0.0.1:19090, which the compose issuer publishes (ops port) while the stack is up; the first attempt failed with `Address already in use` and left an nginx and a stub running (started by me, killed by pid). It passes with the stack down. Environment/ordering, not a defect of the config.
+- **`make test` skipped the real-Piko tests** (no `PIKO_BIN`); the agent runs above are the ones with real Piko (0 skipped).
+- **P-04 `TestRealPikoCertReloadWhileTunnelUp` is flaky** (new): 1 request in the test failed while the certificate was replaced. Rate: 3 failures in 30 isolated runs on this branch, 1 in 30 on the previous commit 094a9dd (so not caused by K-4). Logs only show state Ready then Stopped; the same family as the P-06 `retire` race (idle old session closed while Piko still routes one request to it) is likely but not confirmed. Not changed; no test weakened. Open item; this and P-06 should be decided together.
+- **P-06 did not fail** in three runs (alone, two full suites). The earlier 1-in-720 failure stays open.
+- **`down.sh` defect fixed:** certgen writes `.generated/certs` as root, so `make e2e-down` failed for the host user; it now falls back to removing the folder through a container.
+- **Observation A done** (small): on a 401 from `/v1/enroll` the agent re-reads the credential store once and adopts a sibling's credential, otherwise exit 78 as before. Test `TestUnauthorizedAdoptsSiblingCredential`. One existing assertion was adjusted, not deleted: `TestRefusalsExit78` said the store is loaded at most once; for the 401 case it now allows the one extra read (any polling still fails the test). Not run against a real multi-replica start.
+- **PROGRESS.md said 42 checks for `make e2e`; the script printed 33, 34 after K-1, and 38 now.** Corrected.
+- Not done: `docs/design/*.pdf` not searched or regenerated (recorded in DIVERGENCES.md); no push, no PR.
