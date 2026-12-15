@@ -28,7 +28,7 @@ var ctx = context.Background()
 
 func newClient(t *testing.T, f *fakebackend.Fake, prefix string, cred redact.Secret) *Client {
 	return &Client{
-		BaseURL: f.URL + prefix, TenantID: "piko-jwt", EndpointID: "orders-api",
+		BaseURL: f.URL + prefix, EndpointID: "orders-api",
 		HTTP: NewHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, nil), Creds: StaticCredentials{cred},
 	}
 }

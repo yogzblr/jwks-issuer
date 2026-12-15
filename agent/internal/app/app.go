@@ -104,7 +104,7 @@ func start(ctx context.Context, cfg *config.Config, env Env, log *slog.Logger, r
 	}
 	cfg.NoteEnvProxy(tokenURL)
 	d.Client = &tokenclient.Client{
-		BaseURL: cfg.TokenURL, TenantID: cfg.TenantID, EndpointID: cfg.EndpointID,
+		BaseURL: cfg.TokenURL, EndpointID: cfg.EndpointID,
 		HTTP: tokenclient.NewHTTPClient(tlsCfg, cfg.ProxyFor), Log: log,
 	}
 

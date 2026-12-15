@@ -37,7 +37,7 @@ func newHarness(t *testing.T) *harness {
 	f.AddEnrollKey(key)
 	var logs bytes.Buffer
 	h := &harness{f: f, logs: &logs, log: slog.New(slog.NewJSONHandler(&syncWriter{w: &logs}, nil))}
-	h.client = &tokenclient.Client{BaseURL: f.URL + "/proxy/k8", TenantID: "piko-jwt",
+	h.client = &tokenclient.Client{BaseURL: f.URL + "/proxy/k8",
 		HTTP: tokenclient.NewHTTPClient(nil, nil), Log: h.log}
 	return h
 }
