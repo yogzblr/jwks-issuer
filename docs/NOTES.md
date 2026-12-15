@@ -77,3 +77,18 @@ The 25 checks: service health; token request through `lb` with a valid certifica
 ### Not done in session 0 (as planned)
 
 Issuer, agent, the seed step, the Go scenarios E-01 to E-23, the `ha` and `agents` profiles. `forward-proxy` is built but only defined under profile `proxy`.
+
+## Session 5 (agent track): agent foundation (2026-12-15)
+
+### Phase 0: Piko SDK and a URL path prefix (D-12), resolved
+
+Source read at the pinned commit `5582231` (`client/upstream.go`, `pkg/websocket/conn.go`, `client/listener.go`) and confirmed by a test (`agent/internal/sdkcontract`, run against an `httptest` server that records the request path):
+
+- `Upstream.listenURL` copies `URL` and does `listenURL.Path += "/piko/v1/upstream/" + endpointID`. **A prefix is kept**: `https://h/proxy/k8` gives `wss://h/proxy/k8/piko/v1/upstream/<id>`. Decision: **use the SDK as is** (D-12 resolved in `docs/DECISIONS.md`).
+- **Trailing slash:** `https://h/proxy/k8/` would give `.../k8//piko/v1/...` (the SDK appends without cleaning). The agent normalizes the base URL (trims trailing slashes) before handing it to the SDK and before building token and enroll URLs. The test pins the SDK behavior so a change shows up.
+- Other SDK facts confirmed from source and relevant to the design:
+  - `Token` and `TenantID` become `Authorization: Bearer <token>` and `x-piko-tenant-id` on the websocket handshake only; the string is read on every (re)connect from the same `*Upstream`.
+  - **The SDK listener reconnects on its own with the same `Upstream`, hence the same (possibly expired) token.** The retryable codes are 408, 429, 500, 502, 503, 504 and transport errors; anything else (401, 403, 400 from the edge) is a non-retryable error that makes `Accept` return an error. So the agent must treat an `Accept` error as "mint a new token, build a new `Upstream`, new `Listen`" (P-10) and must never rely on the SDK's reconnect after the token expired.
+  - `ProxyURL` is applied through gorilla/websocket `Dialer.Proxy`, so an HTTP proxy uses CONNECT.
+  - A non-retryable handshake error has the message `"<status>: <err>"`; for a JSON body the SDK replaces the error text with the `error` field. The status code is only available inside the string; session 6 parses it to tell edge 400/403 (certificate problem) from 401.
+- The SDK module pulls in `go.uber.org/zap`, `gorilla/websocket` (BSD-2), `andydunstall/yamux` (MPL-2.0, D-10 exception, `agent/` only) and others; `make licenses` shows them.
