@@ -9,7 +9,7 @@ Update this file at the end of every session. Tick items only when their exit cr
 | 2 | Issuer service API | not started | | | |
 | 3 | Issuer edge listener and controls | not started | | | |
 | 4 | Issuer production readiness and image | not started | | | |
-| 5 | Agent foundation and Phase 0 SDK path-prefix check | not started | | | |
+| 5 | Agent foundation and Phase 0 SDK path-prefix check | done (govulncheck skipped: `vuln.go.dev` blocked by the sandbox proxy) | 2026-12-15 | branch `build/agent-track` | D-12 resolved (SDK keeps the prefix); P-35 to P-40 and the other fake-edge P-tests pass with `-race`; see NOTES.md "Session 5 (agent track)" |
 | 6 | Agent tunnel, forwarding, image | not started | | | |
 | 7 | End-to-end scenarios E-01 to E-23 | not started | | | |
 | 8 | Reconciliation and release | not started | | | |

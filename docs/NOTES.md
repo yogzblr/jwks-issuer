@@ -92,3 +92,28 @@ Source read at the pinned commit `5582231` (`client/upstream.go`, `pkg/websocket
   - `ProxyURL` is applied through gorilla/websocket `Dialer.Proxy`, so an HTTP proxy uses CONNECT.
   - A non-retryable handshake error has the message `"<status>: <err>"`; for a JSON body the SDK replaces the error text with the `error` field. The status code is only available inside the string; session 6 parses it to tell edge 400/403 (certificate problem) from 401.
 - The SDK module pulls in `go.uber.org/zap`, `gorilla/websocket` (BSD-2), `andydunstall/yamux` (MPL-2.0, D-10 exception, `agent/` only) and others; `make licenses` shows them.
+
+### Layout and decisions (session 5)
+
+`agent/internal/`: `exit` (codes 0, 1, 78), `redact` (`Secret` prints a placeholder through every formatting path), `logging`, `config` (flags, `PIKO_*`, validation), `tlsreload`, `credstore` (`file`, `k8s-secret`, `Memory` for tests), `tokenclient` (`Mint`, `Enroll`), `enroll` (`Bootstrap`), `app` (wiring, returns the exit code), `sdkcontract` (P-15). Test helpers (not shipped): `agent/test/fakebackend` (fake edge), `agent/test/fakek8s` (fake Kubernetes API), `agent/test/pki`.
+
+- **Flag parsing uses the standard library** (`flag`). `--enrollment-token=x` gives `unknown flag --enrollment-token` and never echoes the value. Flags added beyond the prompt table (each with its `PIKO_` variable): `--proxy-auth-file`, `--agent-uuid`, `--version`. `--endpoint-id` and `--endpoint-url` are not required with `--enroll-only`.
+- **Proxy:** `--proxy` accepts `http` and `socks5` (what `gorilla/websocket`, used by the SDK, can dial). Credentials in the URL exit 78. `HTTPS_PROXY`/`NO_PROXY` (and lower case) are used only when `--proxy` is unset (`x/net/http/httpproxy`).
+- **Enrollment token:** read from `PIKO_ENROLLMENT_TOKEN` once, then `os.Unsetenv` (tested with a child process). Both sources set is refused in config. Format checks happen only when no credential exists, so with a stored credential the token file is never read (tested).
+- **Credential store interface** differs slightly from the prompt text, same behavior: `Load() Record{AgentUUID, Credential}`, `SaveUUID` (returns the UUID now stored; a sibling's if it won), `SaveCredential` (returns the stored value and whether it was ours), `Probe`, `Shared`, `CacheCredential`. The file store keeps the UUID in `<credential-file>.uuid`, created with an exclusive `link`, so replicas on one volume converge; the credential is written temp + fsync + rename, mode 0600. `Shared()` is true for the file store (a `409 replicated` waits for the credential file; on a volume that is not shared it times out and exits 78). The Kubernetes store follows the prompt (GET, dry-run PATCH probe, PUT with `resourceVersion`, 3 attempts on conflict, a filled key means use theirs, projected token re-read per request, one retry on 5xx and network errors).
+- **Credential caching:** the file is re-read on every renewal; the Kubernetes store is read at start and again only after a `401` (tested: 5 renewals make 1 GET; a 401 after rotation makes exactly one more).
+- **Token lifetime:** `expires_at` minus a 1 s guard; if `expires_in` disagrees by more than 60 s, `expires_in` from receipt is used and a warning is logged. Redirects are never followed.
+- **Edge versus issuer:** `403` with `application/json` is `Revoked`; `403`, `495`, `496` or `400` without JSON, and TLS verification or alert errors, are `Edge` (certificate problem); error texts carry only the kind and status, never a body.
+- **Exit codes in enrollment:** `400/401/403` and an edge answer: 78; `409`: 78 (or wait, for `replicated` on a shared store; timeout 78 naming the reset); network, 5xx and 429 retry with backoff and `Retry-After` until `--enroll-timeout`, then 1; a credential that cannot be saved after a successful enrollment: 1 with a message that a reset and a new key are needed; an unreadable file-store location: 78.
+- **The fake edge** checks `409` (certificate already enrolled) before consuming the one-time key, so replicas that share one key and one certificate get `409`, as D-15 describes. The real order is the issuer track's (session 3); confirm it in session 7 (E-20).
+
+### Session 5 results (what was run)
+
+| Command | Result |
+|---|---|
+| `cd agent && go test -race -count=1 ./...` | all packages pass |
+| `staticcheck ./...` (2026.2.2), `go vet ./...`, `gofmt -l` | clean |
+| `make licenses` | passes: piko (MIT), gorilla/websocket (BSD-2), zap and multierr (MIT), x/net, x/sync, x/text (BSD-3), **yamux (MPL-2.0) listed as the D-10 exception, agent only**; issuer and test/e2e have none |
+| `sh scripts/ci.sh` (`make verify`) | ok; `govulncheck` **skipped**: `vuln.go.dev` is blocked by the sandbox proxy |
+| P-tests covered with the fake edge only | P-01, P-02, P-03, P-05 (token-call half), P-09 (re-read half), P-14 and P-26 (enrollment and enroll-only output), P-15, P-17 to P-20, P-21 (classification half), P-24 to P-27, P-28 to P-32, P-33 (token and enroll paths; SDK half in `sdkcontract`), P-34, P-35 to P-40 |
+| Left for session 6 (need the tunnel manager) | P-04 (tunnel stays up during a reload), P-05 (Piko half), P-06 to P-08, P-09 (three 401s exit 78), P-10 to P-13, P-16, P-21 (backoff loop), P-22, P-23, P-32 (metrics part) |
