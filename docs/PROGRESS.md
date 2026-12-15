@@ -11,7 +11,7 @@ Update this file at the end of every session. Tick items only when their exit cr
 | 4 | Issuer production readiness and image | not started | | | |
 | 5 | Agent foundation and Phase 0 SDK path-prefix check | not started | | | |
 | 6 | Agent tunnel, forwarding, image | not started | | | |
-| 7 | End-to-end scenarios E-01 to E-18 | not started | | | |
+| 7 | End-to-end scenarios E-01 to E-23 | not started | | | |
 | 8 | Reconciliation and release | not started | | | |
 | 9 | `piko-ocsp` (optional) | not started | | | |
 
