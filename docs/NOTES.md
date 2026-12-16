@@ -362,7 +362,7 @@ All 71 issuer skips in stage A are `SKIPPED: integration environment not set`; i
 
 ## Validation run 2 (2026-12-16, WSL2 Ubuntu 22.04, branch `fix/k4-tenant-header`)
 
-Base: the branch was cut from `fix/validation-2026-12-15` (094a9dd), not from `main`: `main` has neither the Validation run section, the K-1 Piko config fix nor the Go 1.26.12 pin that the prompt relies on. Not pushed. Logs: the session scratchpad (not committed). Toolchain: `go1.26.12` through `GOTOOLCHAIN` (the system `go` is 1.26.6 and switches by itself inside the modules); Docker 29.1.3, Compose 2.40.3; `~/.docker/config.json` is `{}` (kept from the first run, no change made now); `git status` clean at the start; Piko `5582231` built earlier into `/tmp/validation/piko` (source tree has only the untracked `vendor/` made by `prepare-piko.sh`).
+Base: the branch was cut from `fix/validation-2026-12-15` (094a9dd), because `main` did not yet have the Validation run section, the K-1 Piko config fix and the Go 1.26.12 pin when this run was made (historical; K-4 and that branch have since been merged into `main`). Merged as PRs 7 to 9. Logs: the session scratchpad (not committed). Toolchain: `go1.26.12` through `GOTOOLCHAIN` (the system `go` is 1.26.6 and switches by itself inside the modules); Docker 29.1.3, Compose 2.40.3; `~/.docker/config.json` is `{}` (kept from the first run, no change made now); `git status` clean at the start; Piko `5582231` built earlier into `/tmp/validation/piko` (source tree has only the untracked `vendor/` made by `prepare-piko.sh`).
 
 ### Red, then green
 
@@ -405,3 +405,58 @@ The unit red output is the two lines quoted in the table (commit 951c4ac is the 
 - **Observation A done** (small): on a 401 from `/v1/enroll` the agent re-reads the credential store once and adopts a sibling's credential, otherwise exit 78 as before. Test `TestUnauthorizedAdoptsSiblingCredential`. One existing assertion was adjusted, not deleted: `TestRefusalsExit78` said the store is loaded at most once; for the 401 case it now allows the one extra read (any polling still fails the test). Not run against a real multi-replica start.
 - **PROGRESS.md said 42 checks for `make e2e`; the script printed 33, 34 after K-1, and 38 now.** Corrected.
 - Not done: `docs/design/*.pdf` not searched or regenerated (recorded in DIVERGENCES.md); no push, no PR.
+
+## Finding K-5: listener handoff race (found and reduced 2026-12-16)
+
+**Symptom.** P-06 (`TestRealPikoRenewalContinuity`, once 1 of 720) and P-04 (`TestRealPikoCertReloadWhileTunnelUp`, about 3 in 30 runs) failed with `502 {"error":"upstream unreachable"}` around a renewal. The earlier note in session 6 ("a sub-millisecond race remains") was too optimistic: it holds at 20 requests per second and not under load.
+
+**Stress harness** (`agent/internal/tunnel/stress_test.go`, build tag `stress`, not in `make test`): token lifetime 3 s (the minimum that leaves a usable lifetime after the client's 1 s skew guard and the second resolution of `expires_at`; 2 s is refused as "no usable lifetime"), renewal fraction 0.5 (a renewal about every 0.5 to 1 s), 8 clients flat out, two CPU-burning goroutines, `GOMAXPROCS=2`, `-race`, 60 s, real Piko `5582231`. It records for every failure: start time, duration, status, body, whether the request ever reached the backend, which sessions were open, time since the last `Shutdown`/`Close` and since the last Ready. Run: `GOMAXPROCS=2 PIKO_BIN=... go test -race -tags stress -count=1 -run TestRealPikoHandoffStress -v ./internal/tunnel`.
+
+**Red baseline (current `main`, 5 runs of 60 s):** 232 to 241 failed requests per run, 62 to 65 renewals, **3.63 to 3.76 failed requests per renewal** (about 3.5 % of all requests). Of 1179 failures all were 502; 1174 never reached the backend; 1166 happened within about 40 ms after a `Shutdown()` of the old session. Piko's log for these: `proxy request ... EOF`.
+
+**Root cause (from the evidence).**
+- **H1 (a stream Piko already opened is killed by our close): supported**, in two classes visible in the per-request timings: (a) requests that started up to about 20 ms before the `Shutdown` and were still on the way to the agent (not yet accepted, so invisible to the busy counter); (b) requests that started 0.1 to 1 ms *after* our `Shutdown` and were still routed to the old session, because Piko keeps a session in its registry until it notices the close (about 1 to 2 ms). Class (b) is inherent to any close we initiate: with 8 concurrent clients the 4 whose round-robin slot is the old session fail together (the bursts of 4 in the logs). Waiting longer or looking at `busy` does not help (a Poisson stream has the same chance at every instant).
+- **H2 (`Shutdown()` sends GoAway): refuted.** SDK `client/listener.go:119-127`: `Shutdown` is `sess.Close()` (closes the connection, no GoAway); `Close` at `:108-117` is `sess.GoAway()`. The retire path does what its comment says.
+- **H3 (our expiry timer closes at the deadline): supported as a second, load-dependent cause.** Every session's timer called `Close()` (GoAway) at the token's deadline, also for a retired session that was still open (with 1 s tokens in the stress, whenever the idle close had not happened yet). 13 of the 1179 baseline failures followed a `goaway`; it showed up strongly in an intermediate variant. With 600 s tokens it is irrelevant, but it was wrong.
+- **H4 (P-04 has a second cause): not supported.** P-04 is the same window at 20 requests per second with renewals every second; after the fix 100 of 100 runs passed apart from one Piko port collision (below).
+
+**Candidate A (let Piko end the old session at exp) was implemented and measured, and rejected.** Piko, at the token's exp, removes the session from its registry and closes it (`server/upstream/server.go:216-262`), cutting every request in flight on it. Results: stress 1.69 failed per renewal, and the failures were requests that had reached the backend (`reached_backend=true`); P-06 failed 3 of 720 (all at the old tokens' exp). The loss is `rate on the old session x request duration`, which is worse than the close window for normal requests. The patch is kept in the session scratchpad only.
+
+**Fix (candidate B, "time the close", `agent/internal/tunnel/tunnel.go`).** No GoAway at handoff (unchanged). The old session is closed (hard `Shutdown`) only when all of these hold: at least `quietAfterReady` (300 ms) after the new session is Ready (Piko has registered it; an empty registry would answer "no available upstreams"); it is idle; and either the most recent stream on any session was accepted by it (Piko's round robin over two sessions has just moved past it, so the next request goes to the other session and the one after arrives later than Piko needs to notice) or nothing was accepted for `sparseTraffic` (300 ms). The check runs whenever the session goes idle and every 25 ms; `DrainTimeout` stays the upper limit. With three or more open sessions the old rule (two idle looks) applies. A retired session no longer gets the GoAway at its deadline (that timer is replaced by a close `expiryMargin` = 3 s after the deadline, in case Piko has not ended it), and the end of a retired session (by Piko at exp) is now forgotten (`handleEnd`). The round-robin rule relies on Piko's load balancer (`server/upstream/manager.go`, strict rotation); it is a heuristic that only reduces the loss, nothing depends on it for correctness.
+
+**What it achieves, honestly.**
+
+| Measure | Before (main) | After |
+|---|---|---|
+| Stress, failed requests per renewal (60 s, 8 clients flat out, CPU load, `-race`) | 3.63 to 3.76 (5 runs) | **0.66 to 1.25** (10 runs: 43, 66, 43, 79, 48, 50, 55, 78, 48, 60 failures in 63 to 68 renewals) |
+| P-04, 50 runs, `-race`, isolated | about 3 failures in 30 | first batch 49 pass, 1 fail (Piko failed to start: `gossip: listen ... address already in use`, a port collision in the test server, not a handoff failure); second batch 50 of 50 |
+| P-06, 50 runs, `-race`, isolated | 1 failure in 720 seen once | **50 of 50, 720 requests each, 0 failed** |
+| Full agent suite with `PIKO_BIN` | | 152 pass, 0 fail, 0 skipped (P-04 and P-06 inside) |
+
+**The required "zero failures in every stress run" is NOT met.** About 0.8 % of the requests still fail under the stress load, in the two windows above (class (a) and (b)); with 8 concurrent clients flat out the round-robin heuristic cannot hold. This is a property of the handoff against Piko `5582231`, which has no graceful drain: the only lossless removal does not exist, GoAway loses a request per renewal, Piko's own exp close cuts in-flight requests. Production exposure: one handoff per 6 minutes at the production settings (600 s tokens, fraction 0.6); at 100 requests per second and a 2 ms window that is on the order of 0.1 lost request per handoff. Decision for the person: accept this, or ask upstream Piko for a graceful session drain (a session that stops being selected before it is closed).
+
+**Regression guards** (`agent/internal/tunnel/handoff_test.go`, no real Piko): `TestRetiredSessionNotGoAwayedAtDeadline` (a busy retired session is not GoAway'd at its deadline and is closed once idle) and `TestRetiredSessionClosedOnlyWhenRoundRobinPastIt` (an idle old session stays open while traffic flows to the new one and closes right after it served a stream) fail on the old code (checked) and pass now; `TestStopClosesRetiredSessions` (graceful stop closes a busy retired session). The cap on retired sessions of candidate A is not needed: with B a retired session lives at most `DrainTimeout`.
+
+## Validation run 3 (2026-12-16, branch `fix/handoff-race`, from `main` cb3edae)
+
+Toolchain as in run 2 (`GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Compose 2.40.3, Piko `5582231` binary `/tmp/validation/piko`). Not pushed.
+
+| Command | Result | Count | Time |
+|---|---|---|---|
+| `make build` | pass | | 5 s |
+| `make lint` | pass | | 7 s |
+| `make licenses` | pass | | 1 s |
+| `make test` (race; `PIKO_BIN` unset, so real-Piko tests not run here) | pass | 36 packages | 29 s |
+| `make verify` | pass; govulncheck: no vulnerabilities (agent, test/e2e), issuer none affected | | 35 s |
+| agent `go test -race -v ./...` with `PIKO_BIN` | pass | 152 pass, 0 fail, 0 skip | |
+| `make e2e-up` | pass, first try | | 24 s |
+| `make test-integration` | pass | 19 packages | 45 s |
+| `make e2e` | pass | 38 PASS, 0 FAIL | 80 s |
+| `make agent-image`, `make agent-smoke` | pass | smoke: 5 ok + "agent smoke: ok" | |
+| `agent-renewal.sh 10` (image with the fix) | pass | 10 renewals, 108 requests, 0 non-2xx, 0 renewal failures | 111 s |
+| stress x10 | **not zero** | see the table in K-5 | 11 min |
+| P-04 x50 twice, P-06 x50 | 49+50 of 100 pass (1 infrastructure failure), 50 of 50 | | |
+| `make e2e-down` | ok; `docker ps -a` empty | | |
+| `make nginx-test` (stack down) | ALL PASS | | |
+
+`git status`: only the documentation files of this run were uncommitted at that point; nothing tracked under `deploy/compose/.generated/` (ignored). Not run: nothing skipped. New: the P-04 port collision above (the test server picks free ports and releases them before Piko binds; a race in `agent/test/pikoserver`, left alone). Stale items fixed: PROGRESS/NOTES "not pushed" for K-4, the Base paragraph of Validation run 2, `config/README.md` header table.

@@ -30,7 +30,7 @@ Set by NGINX on every request, overwriting any client value:
 | `X-Real-IP`, `X-Forwarded-For` | real client address | audit, rate limiting |
 | `X-Request-Id` | NGINX request id | tracing |
 | `Authorization` | passed through unchanged | issuer only |
-| `X-Piko-Tenant-Id`, `X-Piko-Endpoint-Id` | optional, from the agent | format checked in NGINX, cross-checked by the issuer; never authority |
+| `X-Piko-Endpoint-Id` | optional, from the agent | format checked in NGINX, cross-checked by the issuer against the agent's assigned endpoints; never authority. The agent never sends `X-Piko-Tenant-Id` (its `--tenant-id` is the Piko selector, not the customer tenant; a value that differs from the registry tenant is refused with 403, K-4); a client that does send it must send the registry tenant |
 
 ## Before you go live
 
