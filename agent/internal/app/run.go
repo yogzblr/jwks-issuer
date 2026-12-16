@@ -34,6 +34,9 @@ func (s staticMinter) Mint(context.Context) (tokenclient.Token, error) {
 func RunTunnel(ctx context.Context, d *Deps) error {
 	cfg, log := d.Cfg, d.Log
 	metrics := status.New(version.Version)
+	for _, r := range d.EnrollResults {
+		metrics.Enrollment(r)
+	}
 	var certValid func() bool
 	var certSeconds func() float64
 	if d.Cert != nil {
