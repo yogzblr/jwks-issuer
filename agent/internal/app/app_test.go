@@ -3,11 +3,14 @@ package app
 import (
 	"bytes"
 	"context"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/yogzblr/jwks-issuer/agent/test/fakebackend"
 )
@@ -214,4 +217,34 @@ func TestUnsetenvReallyRemovesFromChildren(t *testing.T) {
 	if strings.TrimSpace(string(out)) != "[]" {
 		t.Fatalf("child saw the token: %q", out)
 	}
+}
+
+// K-6: the enrollment outcome is counted in tunnel_enrollments_total on /metrics. Enrollment runs before the tunnel
+// phase creates the metrics, so the results have to be carried over.
+func TestEnrollmentIsCountedInMetrics(t *testing.T) {
+	r := newRunner(t)
+	r.envm["PIKO_ENROLLMENT_TOKEN"] = enrollKey
+	addr := freePort(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var out safeBuf
+	done := make(chan int, 1)
+	go func() {
+		done <- Run(ctx, r.args("--metrics-addr", addr), r.env(), &out, &out, func(ctx context.Context, d *Deps) error {
+			d.FirstTok = nil
+			d.Client.BaseURL = "http://127.0.0.1:1" // token calls fail and are retried, so the status server stays up
+			return RunTunnel(ctx, d)
+		})
+	}()
+	waitUntil(t, "tunnel_enrollments_total", 10*time.Second, func() bool {
+		resp, err := http.Get("http://" + addr + "/metrics")
+		if err != nil {
+			return false
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return strings.Contains(string(b), `tunnel_enrollments_total{result="success"} 1`)
+	})
+	cancel()
+	<-done
 }

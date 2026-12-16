@@ -27,9 +27,11 @@ nginx-test:
 e2e-up:
 	deploy/compose/scripts/up.sh
 
-# Session 0: the smoke checks. Later sessions add the Go scenarios under test/e2e.
+# The shell smoke checks, then the Go scenarios E-01 to E-23 (build tag e2e, so "make test" never starts containers).
+# The results table is printed and written to test/e2e/.results/e2e-results.md. Needs: make e2e-up.
 e2e: agent-image
 	deploy/compose/scripts/check.sh
+	cd test/e2e && go test -tags e2e -count=1 -v -timeout 40m ./scenarios/...
 
 # Removes containers, networks, volumes and the generated certificates (passwords and the Piko source copy are kept).
 e2e-down:

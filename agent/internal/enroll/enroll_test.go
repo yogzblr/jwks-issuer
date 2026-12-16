@@ -593,3 +593,27 @@ func TestK8sConcurrentSaveUsesStoredCredential(t *testing.T) {
 		t.Fatal("no warning about the unused agent record")
 	}
 }
+
+// K-7: the winner of a one-time key has not saved its credential yet when the loser gets 401 (the issuer answers the
+// loser as soon as the winner's transaction commits). The loser waits one poll interval before its single re-read.
+func TestUnauthorizedWaitsForSiblingBeforeReread(t *testing.T) {
+	h := newHarness(t)
+	store := credstore.NewMemory(true)
+	h.f.EnrollHook = func(*fakebackend.Request) *fakebackend.Response {
+		return &fakebackend.Response{Status: 401, Body: `{"error":"unauthorized"}`}
+	}
+	p := h.params(store)
+	var slept []time.Duration
+	p.Sleep = func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		store.Set(credstore.Record{AgentUUID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Credential: "pkc_sibling"})
+		return nil
+	}
+	res, err := Bootstrap(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Adopted || res.Record.Credential != "pkc_sibling" || len(slept) != 1 || len(h.f.Requests()) != 1 {
+		t.Fatalf("%+v slept=%v requests=%d", res, slept, len(h.f.Requests()))
+	}
+}

@@ -45,6 +45,8 @@ type Deps struct {
 	Cert     *tlsreload.CertSource // nil when mTLS is off
 	TLS      *tls.Config           // shared by the token calls and Piko
 	FirstTok *tokenclient.Token    // set when enrollment just returned a usable token
+	// EnrollResults are the outcomes of this start's enrollment, counted once the metrics exist.
+	EnrollResults []string
 }
 
 // RunFunc is the tunnel phase. A nil RunFunc means RunTunnel; tests pass their own.
@@ -119,6 +121,7 @@ func start(ctx context.Context, cfg *config.Config, env Env, log *slog.Logger, r
 		res, err := enroll.Bootstrap(ctx, enroll.Params{
 			Store: d.Store, Client: d.Client, Log: log, Timeout: cfg.EnrollTimeout,
 			TokenFile: cfg.EnrollmentTokenFile, TokenEnv: cfg.EnrollmentTokenEnv, UUID: cfg.AgentUUID,
+			OnResult: func(r string) { d.EnrollResults = append(d.EnrollResults, r) },
 		})
 		if err != nil {
 			return err
