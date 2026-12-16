@@ -32,7 +32,9 @@ func TestE11OpenBaoDown(t *testing.T) {
 		eventually(t, 90*time.Second, "the issuer to be ready again", issuerReady)
 	})
 	stopped := time.Now()
-	if _, err := dc.Run("stop", "openbao"); err != nil {
+	// kill, not stop: the test entrypoint does not pass SIGTERM on, so "stop" takes about 10 s during which OpenBao
+	// still signs, and the outage would have no defined start.
+	if _, err := dc.Run("kill", "openbao"); err != nil {
 		t.Fatal(err)
 	}
 	down := time.Now()
