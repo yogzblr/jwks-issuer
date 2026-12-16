@@ -52,8 +52,14 @@ func (w *wrapLn) Accept() (net.Conn, error) {
 	}
 	return c, err
 }
-func (w *wrapLn) Close() error    { w.log.add(lnEvent{time.Now(), w.gen, "goaway"}); return w.Listener.Close() }
-func (w *wrapLn) Shutdown() error { w.log.add(lnEvent{time.Now(), w.gen, "shutdown"}); return w.Listener.Shutdown() }
+func (w *wrapLn) Close() error {
+	w.log.add(lnEvent{time.Now(), w.gen, "goaway"})
+	return w.Listener.Close()
+}
+func (w *wrapLn) Shutdown() error {
+	w.log.add(lnEvent{time.Now(), w.gen, "shutdown"})
+	return w.Listener.Shutdown()
+}
 
 func TestRealPikoHandoffStress(t *testing.T) {
 	dur := 60 * time.Second
@@ -99,11 +105,12 @@ func TestRealPikoHandoffStress(t *testing.T) {
 	defer close(stopLoad)
 
 	type fail struct {
-		at   time.Time
-		id   int64
-		code int
-		body string
-		err  error
+		start time.Time
+		at    time.Time
+		id    int64
+		code  int
+		body  string
+		err   error
 	}
 	var mu sync.Mutex
 	var fails []fail
@@ -120,9 +127,10 @@ func TestRealPikoHandoffStress(t *testing.T) {
 				id := idc.Add(1)
 				req, _ := http.NewRequest("GET", fmt.Sprintf("%s/s?id=%d", r.piko.ProxyURL(), id), nil)
 				req.Header.Set("x-piko-endpoint", "orders-api")
+				t0 := time.Now()
 				resp, err := c.Do(req)
 				total.Add(1)
-				f := fail{at: time.Now(), id: id}
+				f := fail{start: t0, at: time.Now(), id: id}
 				if err != nil {
 					f.err = err
 				} else {
@@ -183,7 +191,8 @@ func TestRealPikoHandoffStress(t *testing.T) {
 		sort.Strings(gens)
 		ds, rs := "none", "none"
 		if lastDrop != nil {
-			ds = fmt.Sprintf("%s(gen %d) %s ago", lastDrop.kind, lastDrop.gen, f.at.Sub(lastDrop.at).Round(time.Microsecond))
+			ds = fmt.Sprintf("%s(gen %d) %s ago (request started %s after it, took %s)", lastDrop.kind, lastDrop.gen, f.at.Sub(lastDrop.at).Round(time.Microsecond),
+				f.start.Sub(lastDrop.at).Round(time.Microsecond), f.at.Sub(f.start).Round(time.Microsecond))
 		}
 		if lastReady != nil {
 			rs = fmt.Sprintf("gen %d %s ago", lastReady.gen, f.at.Sub(lastReady.at).Round(time.Microsecond))
