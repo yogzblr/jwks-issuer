@@ -167,7 +167,10 @@ services:
     volumes: *issuer-volumes
     healthcheck: *issuer-health
     depends_on: { issuer: { condition: service_healthy } }
-    networks: [piko-net]
+    networks:
+      # The second address behind the name "issuer", as a Service with two endpoints has: gateway-sim and Piko resolve
+      # "issuer" and reach whichever replica is up (scenario E-15).
+      piko-net: { aliases: [issuer] }
 
   seed:          # registers tenants, endpoints and the certificates (D-15) through the service API
     build: { context: ../../test/e2e, args: { PROG: seed } }

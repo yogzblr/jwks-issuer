@@ -188,6 +188,7 @@ func TestE17ForwardProxy(t *testing.T) {
 	s.setRegistry("agent-a", map[string]any{"endpoints": []string{ep}})
 	proxied := Compose{Dir: composeDir, Profiles: []string{"proxy"}}
 	restore(t, func() {
+		archiveService(proxied, "forward-proxy")
 		_, _ = proxied.Run("stop", "forward-proxy")
 		_, _ = proxied.Run("rm", "-f", "forward-proxy")
 	})
