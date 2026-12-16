@@ -38,7 +38,7 @@ Image tags (all pinned; none is `latest`). Licences are as published by each pro
 
 ## Results
 
-(Session 7 fills in the scenario table here: scenario, result, measured numbers, notes.)
+The session 7 scenario table is under `## Validation run 4` at the end of this file.
 
 ## Session 0: foundations and the compose skeleton (2026-12-15)
 
@@ -465,3 +465,124 @@ Toolchain as in run 2 (`GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Compose 2.40.3, P
 
 - **Decision (Yogesh): the residual handoff loss of K-5 is accepted for phase 1** (about 0.8 % of requests under the flat-out stress load; on the order of 0.1 lost request per handoff at 100 requests per second with production settings, one handoff per about 6 minutes). Callers of the tunnel must treat a `502 upstream unreachable` as retryable. The real fix needs a graceful session drain in Piko; Piko is never modified here, so an upstream issue is drafted in `docs/upstream/piko-graceful-session-drain.md` (not filed; file it when you decide to).
 - **`agent/test/pikoserver`: port collision fixed.** The helper picked free ports, released them and only then started Piko, so another process could take a port in between and Piko exited with `address already in use` (seen once in the P-04 batch of Validation run 3). `Start` now detects an early exit with that message and retries up to 5 times with fresh ports (logged); any other early exit, or no health in 10 s, still fails the test with Piko's output. `Restart` waits on the exit channel owned by `tryStart`. This changes the test helper only. **Verification status: gofmt clean and `go vet` clean against a stub of `fakebackend` with Go 1.24 in a scratch module; the real agent suite with `PIKO_BIN` was not run in this change (the author's sandbox has no Go 1.26.12 and no Piko), so run `cd agent && PIKO_BIN=... go test -race -count=1 ./...` and `-run 'TestRealPiko' -count=20` before relying on it.**
+
+## Session 7: end-to-end scenarios E-01 to E-23 (2026-12-16, branch `feat/session-7-e2e`, from `main` ee07bfb)
+
+What exists: `test/e2e/scenarios` (standard library only). Scenario files are behind the build tag `e2e`; the helpers without the tag (load runner and bounds, JWT check, secrets scanner, results table, compose arguments) have unit tests that run in `make test`. `make e2e` runs `check.sh` and then the scenarios; the table is printed and written to `test/e2e/.results/e2e-results.md` (ignored by git). Order: E-01 to E-23 without stopping a service, then E-15, E-05, E-11, E-12, and E-18 last (by file name). No top-level test is parallel: the scenarios share the few registered certificates and one stack.
+
+Baseline before any change (`make e2e-down && make e2e-up && make e2e` on `main` ee07bfb): pass, 38 shell checks, real-agent renewal included.
+
+Compose change: `issuer-2` (profile `ha`) also answers to the network name `issuer`, as a Service with two endpoints does, so the gateway and Piko can reach either replica (E-15).
+
+### Finding K-6: the agent never counted enrollments (found by E-20)
+
+`tunnel_enrollments_total{result}` is specified (prompt 2) and documented in `agent/docs/README.md`, but stayed empty: enrollment runs before the tunnel phase creates the metrics and nothing carried the result over. Fix (c7e2ddf): the results are kept in `app.Deps` and counted when the metrics exist. Regression test `TestEnrollmentIsCountedInMetrics` (failed before the fix). Not covered: a start that ends in the enrollment phase (refused, timeout, `--enroll-only`) has no metrics endpoint, so those results are only in the log.
+
+### Finding K-7: replicas sharing a one-time key exited 78 (found by E-20)
+
+With three replicas of a `replicated` agent and a one-time key, the two losers are answered `401` (the key is checked before the `409`) as soon as the winner's transaction commits, before the winner has saved the credential. The single immediate re-read of the store (observation A of validation run 2) found nothing and both exited 78. Fix (d52513c): for a shared store, wait one poll interval (2 s) before that one re-read. Still one request and one re-read, so P-19/P-40 are unchanged. Cost: an agent with a really bad key exits 2 s later. Regression test `TestUnauthorizedWaitsForSiblingBeforeReread` (failed before the fix). A winner that needs more than 2 s to save still leaves the losers exiting 78; a restart then finds the credential.
+
+### Tests that were wrong (the product was right)
+
+- **E-09, full run 1: red.** A key with a 1 minute lifetime was accepted 62 s of *monotonic* time later. By the database it was redeemed 59.97 s after creation, 29 ms before `expires_at`: the host's wall clock had stepped back during the sleep. The test now waits until `expires_at` has passed on the wall clock.
+- **E-11** first measured from the start of `docker compose stop openbao`, which takes about 10 s (the test entrypoint does not pass SIGTERM on) while OpenBao still signs; one passing run showed 24.5 s against the 25 s bound. It now uses `docker compose kill`. The bounds did not change.
+- **E-15** used `docker compose start issuer`, which also re-ran the one-shot jobs the issuer depends on; `certgen` wrote a new CA under the running stack and E-05, E-11 and E-12 failed after it. The replicas are now started and stopped with `docker start` and `docker stop`.
+- Harness defects fixed while writing: resources made in a sub-step were removed at the end of the step (E-01); E-20's first replicas were still running when the second mode reset their agent.
+
+### Measured behaviour worth knowing
+
+- **Lost enrollment response (E-09):** retry with the same key `401`, with another key `409` and that key is not counted; one agent with one credential exists at the issuer and the agent cannot get it. It exits 78; an operator runs `reset-enrollment` and issues a new key. This is the documented design (session 3).
+- **E-16:** deleting the credential file without a key gives exit 78 "no credential is stored and no enrollment token", not `409`; with a new key it is exit 78 on `409`.
+- **E-05:** a revoked certificate is `403` (not JSON); a stopped `ocsp-stub` is `500` (NGINX `auth_request`), refused and never forwarded.
+- **E-10:** `POST /keys/rotate` is refused (`409 next_key_not_ready`) until the next key has been published for `JWKS_CACHE_TTL` + 120 s.
+- **E-11:** readiness fails only after the 30 s grace (measured 26 to 38 s after the stop); token calls are `503` at once.
+- **Host clock:** on this WSL2 host the wall clock steps back about 1.1 s roughly every 32 s (measured: -2.23 s against the monotonic clock over 70 s).
+- **E-17:** credentials are rejected in `--proxy` / `PIKO_PROXY` as specified. `HTTPS_PROXY` with `user:password@` is not checked (the specification does not ask for it, and the agent logs only the proxy's source).
+
+### Shell checks now duplicated by Go scenarios
+
+| Shell check (`check.sh`) | Scenario |
+|---|---|
+| every service healthy, one-shot jobs exited 0 | E-01 |
+| token request through lb reaches gateway-sim, visible in its log | E-06 |
+| no certificate, other CA, expired, forged `X-LB-*` without a certificate | E-06 |
+| LB serial reaches the edge, forged serial never does | E-06 |
+| revoked serial, other agent unaffected, un-revoke, `ocsp-stub` stopped and back | E-05 |
+| legacy port, four paths | E-13 |
+| OpenBao: signs, periodic token, cannot rotate, rotation token cannot sign, key type | E-11 |
+| runtime role has no DDL (now asked with `has_schema_privilege`), Flyway at V3 | E-12 |
+| enrollment key created, agent enrolled, `/v1/token` returns a JWT, JWKS ES256 only, `piko-k8` accepts the JWT | E-01 |
+| `X-Piko-Tenant-Id` selector `403`, registry tenant `200`, agent-shaped `200`, wrong credential `401` | E-06 |
+| second enrollment `409` | E-09 |
+| no token refused by Piko; JWT without the endpoint refused | E-03, E-04 (websocket upgrade probes rather than a `piko agent` container) |
+| real agent enrolls and renews 3 times (`agent-renewal.sh 3`) | E-02 |
+
+**Not fully duplicated, keep:** `agent-renewal.sh` requires zero non-2xx, while E-02 allows 1 `502 upstream unreachable` per renewal (K-5) at 10 times the rate; `agent-smoke.sh` covers the static auth mode and the image properties (user 65532, read-only root, no shell), which no scenario checks.
+
+## Open issues
+
+No scenario is skipped or failing. Open, none blocking:
+
+1. **K-5 residual** (accepted for phase 1). E-02 and E-10 saw 0 failed requests in all five full runs.
+2. **Lost enrollment response** needs an operator (design, see above).
+3. **Test stack:** `docker compose start <issuer>` re-runs `certgen`, which writes a new CA; `certgen` could keep an existing one.
+4. **Test stack:** `deploy/compose/openbao/entrypoint.sh` does not pass SIGTERM to OpenBao.
+5. **Host clock steps** on WSL2: short token and key lifetimes in tests can be off by 1 to 2 s.
+6. **E-18 run alone** knows only the stack's own secrets and otherwise relies on patterns.
+7. **Not covered by compose:** Istio policies, NetworkPolicy, and the Kubernetes Secret credential store against a real API server (fake API server tests only).
+8. **`HTTPS_PROXY` with credentials** is accepted (see E-17 above).
+
+## Validation run 4 (2026-12-16, WSL2 Ubuntu, branch `feat/session-7-e2e`)
+
+Toolchain: `GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Piko `5582231` (`/tmp/validation/piko`).
+
+Full runs, each `make e2e-down && make e2e-up && make e2e`:
+
+| Run | Commit | Shell checks | Scenarios |
+|---|---|---|---|
+| 1 | 559db9e | 38 PASS | **22 PASS, 1 FAIL (E-09, test wrong, see Session 7)** |
+| 2 | 82b1b0a | 38 PASS | 23 PASS |
+| 3 | 82b1b0a | 38 PASS | 23 PASS |
+| 4 | 6d65b1f (final code) | 38 PASS | 23 PASS |
+| 5 | 6d65b1f (final code) | 38 PASS | 23 PASS |
+
+No `image already exists` retry was needed. Runs 4 and 5 follow the last change to the tests.
+
+Regression sequence (on 82b1b0a plus the then uncommitted scenario additions; only `e2e`-tagged files changed afterwards):
+
+| Command | Result |
+|---|---|
+| `make build`, `make lint`, `make licenses`, `make test`, `make verify` | pass |
+| agent `go test -race -v ./...` with `PIKO_BIN` | 154 pass, 0 fail, 0 skip |
+| `make test-integration` | pass |
+| `make agent-smoke` | pass |
+| `agent-renewal.sh 10` | 10 renewals, 110 requests, 0 non-2xx, 0 renewal failures |
+| `make e2e-down`, then `make nginx-test` | pass, ALL PASS |
+
+Results table of run 5:
+
+| Scenario | Result | Measured | Notes |
+|---|---|---|---|
+| E-01 | PASS | container start to first 200: 0.6s | claims checked: iss, aud, typ, alg, client_id, tenant, piko.endpoints, kid found in JWKS and signature verified |
+| E-02 | PASS | run 75.3s, 10 req/s: requests=753 failed=0 longest gap 108ms, renewals=7, renew failures=0, max upstream sessions seen=2 | failures: none |
+| E-03 | PASS | k8 token at piko-k8 (control): 101; agent token at piko-agent (control): 101; k8 token at piko-agent: 401; k8 token at piko-agent, agent-cluster endpoint: 401; agent token at piko-k8: 401; tenant id but no token at piko-k8: 401 |  |
+| E-04 | PASS | upgrade for b with a token for a: 401; agent with --endpoint-id outside its list: exit 78 | row without endpoints: piko.endpoints = tenant default [orders-api]; enrollment with nothing to assign: 403 no_endpoints, no token with an empty list |
+| E-05 | PASS | revoked: token call and upgrade 403 (not JSON); agent-b unaffected; un-revoked: token 200, upgrade 101; ocsp-stub stopped: 500 (auth_request error, not forwarded); ocsp-stub back: token 200 after 0.0s |  |
+| E-06 | PASS | forged headers: 200 with aud piko-k8; audit source_ip=172.30.77.1, serial = agent-a's; no certificate: 400 at the LB; other CA: 400 at the LB; expired: 400 at the LB | X-Piko-Tenant-Id: piko-jwt gives 403 (audit tenant_header_mismatch); the real agent's header shape gives 200 |
+| E-07 | PASS | first token call after the revoke: issuer JSON 403 after 25ms; last successful request 14.6s after the revoke (bound 25.0s), then 134 requests all refused (310 total) |  |
+| E-08 | PASS | 403, body identical to the other 403s, audit reason binding_mismatch |  |
+| E-09 | PASS | reuse 401, second enrollment of one certificate 409, expired (1m ttl, tried 2 s after expires_at) 401; retry with the same key: 401; with a second key: 409; used_count first=1 second=0; agents rows=1 | lost response: the agent cannot recover by itself (the credential is only in the lost reply); it exits 78, an operator runs reset-enrollment and issues a new key. No second key is burnt; one agent with one credential exists at the issuer |
+| E-10 | PASS | kid changed; JWKS serves 3 keys; upgrade after 11s: old token 101, new token 101; load across the rotation: requests=320 failed=0 longest gap 109ms, renewals=2 | waited 2.0s for the next key to be old enough (published cache_ttl + 120 s); failures: none |
+| E-11 | PASS | token call 503 and enroll 503 at once; readiness failed 27.1s after the stop (30 s grace); existing tunnel served for 13.6s after the stop (bound: more than 6 s, at most 25.0s); recovery: ready after 5.0s, agent tunnel back after 29.1s, issuer not restarted |  |
+| E-12 | PASS | audit insert revoked: token call 503, enroll 503, no credential, key not counted; stopped: token call 503, enroll 503; readiness failed 0.5s after the check started (1.0s after the stop); recovery: ready 1.0s after the start, issuer not restarted, key still usable |  |
+| E-13 | PASS | legacy port 8082: 404 for the 6 token/enroll paths (GET and POST); service/JWKS/ops paths through the LB: not served |  |
+| E-14 | PASS | published: piko-e2e-lb-1 127.0.0.1:18443, piko-e2e-issuer-1 127.0.0.1:18444, piko-e2e-issuer-1 127.0.0.1:19090, piko-e2e-piko-agent-1 127.0.0.1:18010, piko-e2e-piko-k8-1 127.0.0.1:18000 | inside the compose network piko-k8:8000 answers without a token (D-14). A production NetworkPolicy must allow ingress to the Piko ports 8000 (and 8002 admin) only from the internal workloads and monitoring that need them, and 8001 only from the edge |
+| E-15 | PASS | JWKS of both replicas byte-identical (625 bytes); enrolled via replica 2, renewed via replica 1; both tokens accepted by Piko (101) |  |
+| E-16 | PASS | restart: tunnel back after 0.8s, enroll audit rows=0, token rows=1; credential deleted, no key: exit 78 (no credential, no enrollment token); with a new key: exit 78 (409 already_enrolled), key use not counted |  |
+| E-17 | PASS | credentials in the proxy URL (flag): exit 78, URL not printed; credentials in the proxy URL (variable): exit 78, URL not printed; tunnel, enrollment and a renewal through CONNECT; a direct agent on the same network reaches nothing |  |
+| E-18 | PASS | 14 container logs, 30 removed containers, audit and event rows: 6180 lines, 0 findings | known values searched: JWT 40, OpenBao issuer.token 1, OpenBao root.token 1, OpenBao rotate.token 1, OpenBao unseal.key 1, PostgreSQL password (MIGRATE_PASSWORD) 1, PostgreSQL password (POSTGRES_PASSWORD) 1, PostgreSQL password (RUNTIME_PASSWORD) 1, credential 25, enrollment key 36, proxy password 1 |
+| E-19 | PASS | a 200, unregistered 403, c 403 (audit: registry_unknown, key_tenant_mismatch), b 200, d 401; used_count 2 exactly, status used; R-10: enroll-admin registry write 403, cert-registry key creation 403 |  |
+| E-20 | PASS | tenant key: enroll ok=1, refused=[already_enrolled already_enrolled], replicas exited=0, adopted=2, used_count=1, agents rows=1; tenant key: 90 requests spread over the replicas [30 30 31], failed=0; one-time key: enroll ok=1, refused=[key_not_active key_not_active], replicas exited=0, adopted=2, used_count=1, agents rows=1; one-time key: 90 requests spread over the replicas [30 30 31], failed=0 |  |
+| E-21 | PASS | 403, audit uuid_conflict, key not counted, agent-a unchanged and still served |  |
+| E-22 | PASS | lost volume: exit 78 (409); after reset-enrollment and a new key the tunnel is back; old credential 401 |  |
+| E-23 | PASS | registry reads: +2 at enrollment, +0 across 5 token calls and an agent renewal; row disabled: agent disabled in the same call, next token call JSON 403; last successful request 14.7s after the revoke (bound 25.0s), then 133 requests all refused (310 total); row moved to retail: agent disabled in the same call, next token call JSON 403; last successful request 15.8s after the revoke (bound 25.0s), then 121 requests all refused (309 total) |  |
