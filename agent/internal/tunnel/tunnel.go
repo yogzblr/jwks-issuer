@@ -107,14 +107,19 @@ type Manager struct {
 
 	events chan genEnd
 	sem    chan struct{} // connection cap, nil when unlimited
+
+	lastAcc     atomic.Pointer[gen] // the session that accepted the most recent stream
+	lastAccTime atomic.Int64        // unix nanoseconds of that accept
 }
 
 type gen struct {
-	id      int
-	ln      client.Listener
-	retired bool
-	busy    atomic.Int64 // connections currently serving a request (or hijacked)
-	expiry  *time.Timer  // closes the listener at the token's exp so the SDK never reconnects with it
+	id       int
+	ln       client.Listener
+	retired  bool
+	busy     atomic.Int64  // connections currently serving a request (or hijacked)
+	deadline time.Time     // the token's Deadline, zero when it has no expiry (static mode)
+	expiry   *time.Timer   // guarded by Manager.mu. Active: GoAway at the deadline so the SDK never reconnects with an expired token. Retired: safety-net close after Piko has ended the session at exp
+	wake     chan struct{} // nudges the retire loop when a stream is accepted or the session goes idle
 }
 
 type genEnd struct {
@@ -278,8 +283,11 @@ func (c *genConn) setBusy(b bool) {
 	if c.busy.Swap(b) != b {
 		if b {
 			c.g.busy.Add(1)
-		} else {
-			c.g.busy.Add(-1)
+		} else if c.g.busy.Add(-1) == 0 && c.g.wake != nil {
+			select {
+			case c.g.wake <- struct{}{}:
+			default:
+			}
 		}
 	}
 }
@@ -315,6 +323,8 @@ func (m *Manager) feed(g *gen) {
 		}
 		gc := &genConn{Conn: c, g: g, m: m}
 		gc.setBusy(true) // busy from the moment the stream is accepted until the first response is done
+		m.lastAcc.Store(g)
+		m.lastAccTime.Store(time.Now().UnixNano())
 		select {
 		case m.wrap.ch <- gc:
 		case <-m.wrap.done:
@@ -458,18 +468,20 @@ func (m *Manager) connect(ctx context.Context, tok tokenclient.Token, boot bool)
 	}
 	m.mu.Lock()
 	m.nextID++
-	g := &gen{id: m.nextID, ln: ln}
+	g := &gen{id: m.nextID, ln: ln, wake: make(chan struct{}, 1)}
 	old := m.active
 	m.active, m.tok, m.tokValid = g, tok, true
 	m.gens[g] = struct{}{}
 	n := len(m.gens)
-	m.mu.Unlock()
-	m.obs.Listeners(n)
 	if tok.Lifetime > 0 {
-		// At exp Piko closes the tunnel. Closing our side first (GoAway, which also cancels the SDK's
-		// reconnect) means the SDK never retries with an expired token.
+		// The active listener: at exp Piko closes the tunnel. Closing our side first (GoAway, which
+		// also cancels the SDK's reconnect) means the SDK never retries with an expired token. When
+		// the listener is retired this timer is replaced (see retire).
+		g.deadline = tok.Deadline
 		g.expiry = time.AfterFunc(time.Until(tok.Deadline), func() { _ = ln.Close() })
 	}
+	m.mu.Unlock()
+	m.obs.Listeners(n)
 	go m.feed(g)
 	m.setState(Ready)
 	if old != nil {
@@ -502,17 +514,58 @@ func scrub(msg string) string {
 	return "connection failed"
 }
 
+// expiryMargin is how long after the token's deadline a retired session is closed by us as a safety
+// net. Piko ends the session itself at the token's exp, about 1 s after Deadline (the token client
+// subtracts a 1 s skew guard).
+const expiryMargin = 3 * time.Second
+
+// quietAfterReady is how long a retired session is kept after its successor is Ready, so Piko has
+// certainly registered the successor before the old session goes away (an empty registry would
+// answer 502 "no available upstreams"). It is longer than the stream-open stalls seen under load.
+const quietAfterReady = 300 * time.Millisecond
+
+// sparseTraffic is how long without any accepted stream counts as "no traffic": nothing can be
+// routed to the old session in that case, so it can be closed at any moment.
+const sparseTraffic = 300 * time.Millisecond
+
 // retire hands a listener over. The old session keeps serving (Piko balances across both) and is
-// closed once none of its connections is serving a request, or after the drain time.
+// closed once it is safe, or after the drain time.
 //
 // There is deliberately no GoAway here. Measured against the pinned Piko commit: after a GoAway
 // Piko only notices when it next dials that session, and that request fails with 502 "upstream
-// unreachable" (no retry), so a GoAway handoff loses one request per renewal. Closing an idle
-// session instead leaves only a sub-millisecond race.
+// unreachable" (no retry), so a GoAway handoff loses one request per renewal.
+//
+// Closing the session is not lossless either (K-5, measured): Piko keeps the session in its
+// registry until it notices the close (about 1 to 2 ms), and a request it routes to the session in
+// that window, or one already on its way when we close, fails with 502. Piko only ends a session
+// without that window at the token's exp, and then cuts the requests in flight, which was measured
+// to be worse. So the close is timed to make the window empty in the common case:
+//
+//   - not before quietAfterReady after the new session is Ready;
+//   - the session is idle (no stream accepted and not finished);
+//   - and Piko's round robin has just moved past it: the most recent stream (on any session) was
+//     accepted by this session, so the next request goes to the other one and the one after that
+//     arrives later than Piko needs to notice. With sparse traffic (nothing accepted for
+//     sparseTraffic) the close is safe at any moment. With several old sessions open, or under
+//     heavy concurrent load, the heuristic cannot hold and a small residual loss remains.
+//
+// The check runs when the session goes idle and every 25 ms; DrainTimeout is the upper limit.
 func (m *Manager) retire(g *gen) {
 	m.mu.Lock()
 	g.retired = true
+	// A retired session must not be GoAway'd at its deadline: Piko still routes to it until it ends it
+	// itself at exp, and that request would fail with 502 (measured: the short-lifetime stress hit this
+	// whenever the session was still open at the deadline). Piko closes it at exp; if it does not, we
+	// close it expiryMargin later. The SDK's reconnect with the expired token is a non-retryable 401.
+	if g.expiry != nil {
+		g.expiry.Stop()
+		g.expiry = nil
+	}
+	if !g.deadline.IsZero() {
+		g.expiry = time.AfterFunc(time.Until(g.deadline)+expiryMargin, func() { m.drop(g) })
+	}
 	m.mu.Unlock()
+	readyAt := time.Now()
 	go func() {
 		deadline := time.NewTimer(m.cfg.DrainTimeout)
 		defer deadline.Stop()
@@ -530,24 +583,46 @@ func (m *Manager) retire(g *gen) {
 				} else {
 					idle = 0
 				}
-				if idle >= 2 { // idle on two consecutive looks, 25 ms apart
-					m.drop(g)
-					return
+			case <-g.wake:
+				if g.busy.Load() == 0 {
+					idle++
+				} else {
+					idle = 0
 				}
+			}
+			if idle >= 1 && time.Since(readyAt) >= quietAfterReady && m.safeToClose(g, idle) {
+				m.drop(g)
+				return
 			}
 		}
 	}()
 }
 
-func (m *Manager) drop(g *gen) {
-	if g.expiry != nil {
-		g.expiry.Stop()
-	}
-	_ = g.ln.Shutdown()
+// safeToClose reports whether closing the idle retired session g now leaves the smallest window.
+func (m *Manager) safeToClose(g *gen, idleLooks int) bool {
 	m.mu.Lock()
+	two := len(m.gens) == 2
+	m.mu.Unlock()
+	if !two {
+		return idleLooks >= 2 // several sessions: Piko's order is not predictable, idle on two looks
+	}
+	if time.Since(time.Unix(0, m.lastAccTime.Load())) >= sparseTraffic {
+		return true
+	}
+	return m.lastAcc.Load() == g
+}
+
+func (m *Manager) drop(g *gen) {
+	m.mu.Lock()
+	t := g.expiry
+	g.expiry = nil
 	delete(m.gens, g)
 	n := len(m.gens)
 	m.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
+	_ = g.ln.Shutdown() // closes the yamux session only (no GoAway)
 	m.obs.Listeners(n)
 }
 
@@ -663,8 +738,14 @@ func (m *Manager) handleEnd(ev genEnd) bool {
 	wasActive := m.active == g
 	retired := g.retired
 	m.mu.Unlock()
-	if !known || retired {
-		return false // a retired listener ending is the normal handoff
+	if !known {
+		return false
+	}
+	if retired {
+		// Piko ended the old session (at the old token's exp) or its connection failed: the normal end
+		// of a handoff. Forget it; it never counts as an auth failure and never mints a token.
+		m.drop(g)
+		return false
 	}
 	if errors.Is(ev.err, client.ErrClosed) || errors.Is(ev.err, net.ErrClosed) {
 		if !wasActive {
