@@ -439,7 +439,7 @@ The unit red output is the two lines quoted in the table (commit 951c4ac is the 
 
 ## Validation run 3 (2026-12-16, branch `fix/handoff-race`, from `main` cb3edae)
 
-Toolchain as in run 2 (`GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Compose 2.40.3, Piko `5582231` binary `/tmp/validation/piko`). Not pushed.
+Toolchain as in run 2 (`GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Compose 2.40.3, Piko `5582231` binary `/tmp/validation/piko`). Merged (PR #10).
 
 | Command | Result | Count | Time |
 |---|---|---|---|
@@ -460,3 +460,8 @@ Toolchain as in run 2 (`GOTOOLCHAIN=go1.26.12`, Docker 29.1.3, Compose 2.40.3, P
 | `make nginx-test` (stack down) | ALL PASS | | |
 
 `git status`: only the documentation files of this run were uncommitted at that point; nothing tracked under `deploy/compose/.generated/` (ignored). Not run: nothing skipped. New: the P-04 port collision above (the test server picks free ports and releases them before Piko binds; a race in `agent/test/pikoserver`, left alone). Stale items fixed: PROGRESS/NOTES "not pushed" for K-4, the Base paragraph of Validation run 2, `config/README.md` header table.
+
+## Follow-up (2026-12-16): residual loss accepted, test helper fixed, upstream issue drafted
+
+- **Decision (Yogesh): the residual handoff loss of K-5 is accepted for phase 1** (about 0.8 % of requests under the flat-out stress load; on the order of 0.1 lost request per handoff at 100 requests per second with production settings, one handoff per about 6 minutes). Callers of the tunnel must treat a `502 upstream unreachable` as retryable. The real fix needs a graceful session drain in Piko; Piko is never modified here, so an upstream issue is drafted in `docs/upstream/piko-graceful-session-drain.md` (not filed; file it when you decide to).
+- **`agent/test/pikoserver`: port collision fixed.** The helper picked free ports, released them and only then started Piko, so another process could take a port in between and Piko exited with `address already in use` (seen once in the P-04 batch of Validation run 3). `Start` now detects an early exit with that message and retries up to 5 times with fresh ports (logged); any other early exit, or no health in 10 s, still fails the test with Piko's output. `Restart` waits on the exit channel owned by `tryStart`. This changes the test helper only. **Verification status: gofmt clean and `go vet` clean against a stub of `fakebackend` with Go 1.24 in a scratch module; the real agent suite with `PIKO_BIN` was not run in this change (the author's sandbox has no Go 1.26.12 and no Piko), so run `cd agent && PIKO_BIN=... go test -race -count=1 ./...` and `-run 'TestRealPiko' -count=20` before relying on it.**
