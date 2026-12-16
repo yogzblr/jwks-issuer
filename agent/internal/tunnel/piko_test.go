@@ -93,7 +93,7 @@ func startReal(t *testing.T, o realOpts) *realRig {
 	if o.minter != nil {
 		m = o.minter(r.edge.URL + "/proxy/k8")
 	} else {
-		m = &tokenclient.Client{BaseURL: r.edge.URL + "/proxy/k8", TenantID: "piko-jwt", EndpointID: "orders-api",
+		m = &tokenclient.Client{BaseURL: r.edge.URL + "/proxy/k8", EndpointID: "orders-api",
 			HTTP:  tokenclient.NewHTTPClient(&tls.Config{MinVersion: tls.VersionTLS12}, nil),
 			Creds: tokenclient.StaticCredentials{Value: cred}}
 	}
@@ -212,9 +212,9 @@ func TestRealPikoRenewalContinuity(t *testing.T) {
 			t.Fatalf("unexpected path at the edge: %q", p)
 		}
 	}
-	// P-34: the informational headers on the token calls.
+	// P-34 / K-4: the token calls never carry the Piko selector as X-Piko-Tenant-Id.
 	for _, q := range r.edge.Requests() {
-		if q.Header.Get("X-Piko-Tenant-Id") != "piko-jwt" {
+		if _, ok := q.Header["X-Piko-Tenant-Id"]; ok {
 			t.Fatalf("headers: %v", q.Header)
 		}
 	}
