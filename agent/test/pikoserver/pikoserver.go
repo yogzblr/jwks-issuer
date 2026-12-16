@@ -97,6 +97,7 @@ func (i *Issuer) MintedTokens() []string {
 type Server struct {
 	ProxyAddr, UpstreamAddr, AdminAddr string
 	cmd                                *exec.Cmd
+	exited                             chan struct{} // closed when cmd has been waited for (set by tryStart)
 }
 
 // ProxyURL is the base URL of the proxy port.
@@ -121,6 +122,29 @@ func Start(t testing.TB, iss *Issuer) *Server {
 	if bin == "" {
 		t.Skip("SKIPPED: PIKO_BIN is not set (path of a piko binary built from commit 5582231); this test needs a real Piko server")
 	}
+	// The ports are picked free and released before Piko binds them, so another process (or another
+	// test in the same run) can take one in between: Piko then exits with "address already in use".
+	// That is a property of this helper, not of the code under test, so retry with fresh ports.
+	const attempts = 5
+	var last string
+	for i := 0; i < attempts; i++ {
+		s, out, retry := tryStart(t, bin, iss)
+		if s != nil {
+			return s
+		}
+		last = out
+		if !retry {
+			break
+		}
+		t.Logf("piko start attempt %d of %d: port already in use, retrying with new ports", i+1, attempts)
+	}
+	t.Fatalf("piko did not become healthy:\n%s", last)
+	return nil
+}
+
+// tryStart launches one server on fresh ports. It returns the server when healthy; otherwise nil,
+// the server output, and whether the failure was a port collision (worth retrying).
+func tryStart(t testing.TB, bin string, iss *Issuer) (*Server, string, bool) {
 	s := &Server{ProxyAddr: freeAddr(t), UpstreamAddr: freeAddr(t), AdminAddr: freeAddr(t)}
 	args := []string{"server",
 		"--proxy.bind-addr", s.ProxyAddr, "--upstream.bind-addr", s.UpstreamAddr, "--admin.bind-addr", s.AdminAddr,
@@ -134,33 +158,46 @@ func Start(t testing.TB, iss *Issuer) *Server {
 	if err := s.cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
+	exited := make(chan struct{})
+	s.exited = exited
+	go func() { _ = s.cmd.Wait(); close(exited) }()
+	kill := func() { _ = s.cmd.Process.Kill(); <-exited }
 	t.Cleanup(func() {
-		_ = s.cmd.Process.Kill()
-		_, _ = s.cmd.Process.Wait()
+		kill()
 		if t.Failed() {
 			t.Logf("piko output:\n%s", out.String())
 		}
 	})
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
+		select {
+		case <-exited:
+			return nil, out.String(), strings.Contains(out.String(), "address already in use")
+		default:
+		}
 		resp, err := http.Get("http://" + s.AdminAddr + "/health")
 		if err == nil {
 			resp.Body.Close()
 			if resp.StatusCode == 200 {
-				return s
+				return s, "", false
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatalf("piko did not become healthy:\n%s", out.String())
-	return nil
+	kill()
+	return nil, out.String(), false
 }
 
 // Restart kills the server and starts it again on the same ports (simulates a Piko outage).
 func (s *Server) Restart(t testing.TB, iss *Issuer, down time.Duration) {
 	t.Helper()
 	_ = s.cmd.Process.Kill()
-	_, _ = s.cmd.Process.Wait()
+	if s.exited != nil {
+		<-s.exited // the waiting goroutine of tryStart owns Wait
+	} else {
+		_, _ = s.cmd.Process.Wait()
+	}
+	s.exited = nil
 	time.Sleep(down)
 	args := s.cmd.Args[1:]
 	s.cmd = exec.Command(s.cmd.Path, args...)
