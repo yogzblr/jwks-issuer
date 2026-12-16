@@ -205,6 +205,18 @@ func TestE08CredentialBinding(t *testing.T) {
 	s.res.Measure("403, body identical to the other 403s, audit reason binding_mismatch")
 }
 
+// waitExpiry waits until the key's expires_at has passed on the wall clock, which the issuer compares it with (the
+// containers share the host's clock). A sleep would count monotonic time, and the wall clock of this WSL host steps.
+func waitExpiry(t *testing.T, keyID string) {
+	t.Helper()
+	r := must(t, svc(t, "svc-enroll", "GET", "/enrollment-tokens/"+keyID, nil), 200, "read key")
+	exp, err := time.Parse(time.RFC3339, r.str("expires_at"))
+	if err != nil {
+		t.Fatalf("expires_at of the key: %v", err)
+	}
+	eventually(t, 2*time.Minute, "the key to expire", func() bool { return time.Now().Round(0).After(exp.Add(2 * time.Second)) })
+}
+
 // E-09: Enrollment token reuse, expiry, and a lost response (a retry must not burn a second token).
 // Expected: one-time, expired refused, documented behaviour. New coverage (check.sh's "second enrollment of the same
 // certificate is 409" is one part).
@@ -213,7 +225,6 @@ func TestE09KeyReuseExpiryLostResponse(t *testing.T) {
 	s.claimCert("agent-a", "agent-b")
 	s.step("reuse and expiry", func(t *testing.T) {
 		short := s.newKey(map[string]any{"ttl": "1m"})
-		created := time.Now()
 		k := s.newKey(nil)
 		must(t, enrollCall(t, "agent-a", "k8", k.Token, NewUUID()), 200, "first use")
 		must(t, enrollCall(t, "agent-b", "k8", k.Token, NewUUID()), 401, "second use")
@@ -221,12 +232,12 @@ func TestE09KeyReuseExpiryLostResponse(t *testing.T) {
 			t.Errorf("used_count %d status %s", used, st)
 		}
 		must(t, enrollCall(t, "agent-a", "k8", s.newKey(nil).Token, NewUUID()), 409, "second enrollment of the certificate")
-		time.Sleep(time.Until(created.Add(62 * time.Second)))
+		waitExpiry(t, short.ID)
 		must(t, enrollCall(t, "agent-b", "k8", short.Token, NewUUID()), 401, "expired key")
 		if used, _ := keyUses(t, short.ID); used != 0 {
 			t.Errorf("expired key used_count %d", used)
 		}
-		s.res.Measure("reuse 401, second enrollment of one certificate 409, expired (1m ttl, tried at 62s) 401")
+		s.res.Measure("reuse 401, second enrollment of one certificate 409, expired (1m ttl, tried 2 s after expires_at) 401")
 		resetAgents(t, "agent-a")
 	})
 	s.step("lost response", func(t *testing.T) {
