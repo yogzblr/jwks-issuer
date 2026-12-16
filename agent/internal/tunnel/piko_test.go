@@ -58,9 +58,19 @@ type realOpts struct {
 	minter    func(edgeURL string) Minter
 	edgeTLS   *fakebackend.Fake
 	backendFn http.HandlerFunc
+	refresh   float64 // renewal fraction, default 0.6
+	// wrap, when set, wraps every dialed listener (stress test instrumentation).
+	wrap func(ln client.Listener) client.Listener
 }
 
 const cred = "pkc_realtest"
+
+func refreshOr(f float64) float64 {
+	if f > 0 {
+		return f
+	}
+	return 0.6
+}
 
 func startReal(t *testing.T, o realOpts) *realRig {
 	t.Helper()
@@ -101,13 +111,17 @@ func startReal(t *testing.T, o realOpts) *realRig {
 	r.mgr = New(Config{
 		EndpointID: "orders-api", TenantID: "piko-jwt", PikoURL: pikoURL,
 		Upstream: client.Upstream{ProxyURL: o.proxyURL, TLSConfig: o.tlsCfg, MinReconnectBackoff: 50 * time.Millisecond, MaxReconnectBackoff: 500 * time.Millisecond},
-		Minter:   m, Log: slog.New(slog.NewJSONHandler(r.logs, nil)), RefreshFraction: 0.6, DrainTimeout: 3 * time.Second,
+		Minter:   m, Log: slog.New(slog.NewJSONHandler(r.logs, nil)), RefreshFraction: refreshOr(o.refresh), DrainTimeout: 3 * time.Second,
 		MinBackoff: 100 * time.Millisecond, MaxBackoff: time.Second, ConnectTimeout: 5 * time.Second,
 		Dial: func(ctx context.Context, up *client.Upstream, id string) (client.Listener, error) {
 			r.dmu.Lock()
 			r.dialed = append(r.dialed, up.Token)
 			r.dmu.Unlock()
-			return up.Listen(ctx, id)
+			ln, err := up.Listen(ctx, id)
+			if err == nil && o.wrap != nil {
+				ln = o.wrap(ln)
+			}
+			return ln, err
 		},
 	}, forward.NewServer(h))
 	ctx, cancel := context.WithCancel(context.Background())
