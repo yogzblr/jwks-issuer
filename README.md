@@ -56,11 +56,12 @@ Optional:
 
 - `gcc`, for `go test -race` (`make test`, `make verify`, `make test-integration`).
 - `nginx`, for `make nginx-test` only.
-- `staticcheck` (2026.2.2 used) and `govulncheck`; `make lint` and `make verify` print `SKIPPED` without them. Install them and put `$(go env GOPATH)/bin` first in `PATH`:
+- `staticcheck` (2026.2.2 used) and `govulncheck`; `make lint` and `make verify` print `SKIPPED` without them. Install them:
 
 ```bash
 go install honnef.co/go/tools/cmd/staticcheck@latest
 go install golang.org/x/vuln/cmd/govulncheck@latest
+export PATH="$(go env GOPATH)/bin:$PATH"
 ```
 
 - A Piko binary, only for the agent's real-Piko tests (they skip without `PIKO_BIN`). The compose stack builds its own Piko image from source and does not need it.
