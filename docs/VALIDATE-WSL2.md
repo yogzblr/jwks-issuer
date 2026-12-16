@@ -1,6 +1,6 @@
 # Validating the build on WSL2 (Ubuntu)
 
-What is built (sessions 0 to 6): the issuer, the agent, the compose test stack. Not built yet: the end-to-end scenarios E-01 to E-23 (session 7), reconciliation (session 8), `piko-ocsp` (session 9). This guide checks that what exists works on your machine. Run the stages in order; each one needs the one before it to pass.
+Written after session 6 and partly out of date: sessions 7 and 8 are done since, the scenarios E-01 to E-23 exist, and the Go toolchain is now 1.26.12 (not 1.25.5 as below). The root `README.md` is the current setup guide. Still not built: `piko-ocsp` (session 9). This guide checks that what exists works on your machine. Run the stages in order; each one needs the one before it to pass.
 
 ## 1. Prerequisites
 
