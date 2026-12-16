@@ -25,7 +25,7 @@ flag values.** `--piko-url` also reads `PIKO_URL`. Unknown `PIKO_*` variables ar
 | `--piko-url` | required | base URL through the edge **with the cluster path**; `http` only with `--allow-insecure-piko` |
 | `--token-url` | `--piko-url` | base URL for `/v1/token` and `/v1/enroll` |
 | `--tenant-id` | required | the **Piko tenant selector** sent as `x-piko-tenant-id` (not the customer tenant). Piko accepts a non-empty selector only for a tenant listed under `upstream.tenants` |
-| `--proxy` | | forward proxy for all outbound traffic, `http://` or `socks5://`, **no credentials**; otherwise `HTTPS_PROXY`/`NO_PROXY` are used |
+| `--proxy` | | forward proxy for all outbound traffic, `http://` or `socks5://`, **no credentials**; otherwise `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` are used, and credentials in those two are refused too (exit 78, the value is not printed); use `--proxy-auth-file` |
 | `--proxy-auth-file` | | file with `user:password` for `--proxy` |
 | `--mtls`, `--mtls-dir` | `false` | present a client certificate from `tls.crt`, `tls.key` (optional `ca.crt`) in the folder |
 | `--ca-file`, `--tls-server-name` | | CA bundle and server name used to verify the edge (work with mTLS off) |

@@ -14,6 +14,9 @@ test:
 lint:
 	@test -z "$$(gofmt -l $(MODULES))" || { gofmt -l $(MODULES); exit 1; }
 	@for m in $(MODULES); do (cd $$m && go vet ./... && { command -v staticcheck >/dev/null && staticcheck ./... || echo "SKIPPED staticcheck (not installed)"; }) || exit 1; done
+	@# Files behind build tags are not seen by the lines above: test/e2e (tag e2e, the scenarios) and agent (tag stress).
+	@(cd test/e2e && go vet -tags e2e ./... && { command -v staticcheck >/dev/null && staticcheck -tags e2e ./... || echo "SKIPPED staticcheck e2e (not installed)"; }) || exit 1
+	@(cd agent && go vet -tags stress ./... && { command -v staticcheck >/dev/null && staticcheck -tags stress ./... || echo "SKIPPED staticcheck stress (not installed)"; }) || exit 1
 
 licenses:
 	python3 scripts/licenses.py

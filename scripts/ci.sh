@@ -22,6 +22,14 @@ for m in $MODS; do
   echo "== $m: go test -race"; (cd "$m" && go test -race -count=1 ./...)
 done
 
+# Files behind build tags are invisible to the loop above: the end-to-end scenarios (tag e2e) and the handoff stress test (tag stress).
+echo "== test/e2e: go vet -tags e2e"; (cd test/e2e && go vet -tags e2e ./...)
+echo "== agent: go vet -tags stress"; (cd agent && go vet -tags stress ./...)
+if command -v staticcheck >/dev/null 2>&1; then
+  echo "== test/e2e: staticcheck -tags e2e"; (cd test/e2e && staticcheck -tags e2e ./...)
+  echo "== agent: staticcheck -tags stress"; (cd agent && staticcheck -tags stress ./...)
+fi
+
 echo "== licences"; python3 scripts/licenses.py
 
 echo "== govulncheck"
