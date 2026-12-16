@@ -13,11 +13,12 @@ import (
 // E-01: Enroll with a one-time token through lb, get a token, open the tunnel for endpoint orders-api, call it through
 // the piko-k8 proxy port. Expected: the echo response comes back through the tunnel.
 // Supersedes check.sh: "enrollment key created", "agent-a enrolled through lb", "/v1/token through lb ... returns a JWT",
-// "JWKS served to Piko: EC P-256 ES256 keys only", "piko-k8 accepted the issued JWT"; agent-smoke.sh "request crossed
+// "every service healthy", "token request through lb ... reaches gateway-sim", "JWKS served to Piko: EC P-256 ES256 keys only", "piko-k8 accepted the issued JWT"; agent-smoke.sh "request crossed
 // the tunnel to echo" (against the real issuer instead of a static key).
 func TestE01EnrollTokenTunnel(t *testing.T) {
 	s := newScenario(t, "E-01")
 	s.claimCert("agent-a")
+	s.step("every service is healthy and the one-shot jobs exited 0", func(t *testing.T) { checkServices(t) })
 	var a *agent
 	var cred, agentID string
 	start := time.Now()
@@ -66,8 +67,14 @@ func TestE01EnrollTokenTunnel(t *testing.T) {
 		if life := time.Duration(c.Exp-c.Iat) * time.Second; life != tokenLifetime {
 			t.Errorf("lifetime %s", life)
 		}
-		if err := VerifyES256(tok, jwks(t)); err != nil {
+		keys := jwks(t)
+		if err := VerifyES256(tok, keys); err != nil {
 			t.Error(err)
+		}
+		for _, k := range keys {
+			if k.Kty != "EC" || k.Crv != "P-256" || k.Alg != "ES256" {
+				t.Errorf("JWKS key %s is %s %s %s", k.Kid, k.Kty, k.Crv, k.Alg)
+			}
 		}
 		s.res.Note("claims checked: iss, aud, typ, alg, client_id, tenant, piko.endpoints, kid found in JWKS and signature verified")
 	})
@@ -80,6 +87,27 @@ func claimKeys(c Claims) []string {
 	}
 	slices.Sort(k)
 	return k
+}
+
+func checkServices(t *testing.T) {
+	t.Helper()
+	out, err := dc.Run("ps", "-a", "--format", "{{.Service}}|{{.State}}|{{.Health}}|{{.ExitCode}}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(l, "|")
+		switch f[0] {
+		case "certgen", "flyway", "openbao-init", "seed":
+			if f[1] != "exited" || f[3] != "0" {
+				t.Errorf("one-shot job: %s", l)
+			}
+		default:
+			if f[1] != "running" || f[2] != "healthy" {
+				t.Errorf("service: %s", l)
+			}
+		}
+	}
 }
 
 // E-02: Renewal: run across at least three token lifetimes. Expected: the tunnel works throughout; measure the longest
@@ -140,8 +168,9 @@ func pikoMetric(t *testing.T, name string) (float64, error) {
 	return 0, errMetric(name)
 }
 
-// E-03: Token for cluster k8 presented to piko-agent. Expected: refused (audience). Also a token for another audience.
-// New coverage (no shell check).
+// E-03: Token for cluster k8 presented to piko-agent. Expected: refused (audience). Also a token for another audience,
+// and no token at all (the tenant id alone opens nothing, K-1).
+// Supersedes check.sh "an agent with the tenant id but no token is refused by piko-k8".
 func TestE03AudienceRefused(t *testing.T) {
 	s := newScenario(t, "E-03")
 	s.claimCert("agent-a")
@@ -161,6 +190,7 @@ func TestE03AudienceRefused(t *testing.T) {
 		{"k8 token at piko-agent", "agent", k8ep, k8, false},
 		{"k8 token at piko-agent, agent-cluster endpoint", "agent", agtep, k8, false},
 		{"agent token at piko-k8", "k8", agtep, ag, false},
+		{"tenant id but no token at piko-k8", "k8", k8ep, "", false},
 	} {
 		s.step(c.name, func(t *testing.T) {
 			r := upgrade(t, "agent-a", c.cluster, c.endpoint, c.jwt)
