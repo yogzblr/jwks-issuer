@@ -156,7 +156,7 @@ func (a *agent) remove() {
 		return // it was never created
 	}
 	archive(a.name, out)
-	if a.s.root.Failed() {
+	if a.s.root.Failed() || a.s.t.Failed() {
 		lines := strings.Split(strings.TrimSpace(out), "\n")
 		if len(lines) > 25 {
 			lines = lines[len(lines)-25:]
@@ -234,4 +234,9 @@ func (s *scenario) enrolledAgent(cert, tenant string) enrolled {
 	e.cred = volumeFile(s.t, e.a.volume, "credential")
 	e.id = volumeFile(s.t, e.a.volume, "credential.uuid")
 	return e
+}
+
+func (a *agent) running() bool {
+	out, err := Docker("inspect", "-f", "{{.State.Running}}", a.name)
+	return err == nil && strings.TrimSpace(out) == "true"
 }
