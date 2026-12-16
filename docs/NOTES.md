@@ -530,7 +530,7 @@ No scenario is skipped or failing. Open, none blocking:
 5. **Host clock steps** on WSL2: short token and key lifetimes in tests can be off by 1 to 2 s.
 6. **E-18 run alone** knows only the stack's own secrets and otherwise relies on patterns.
 7. **Not covered by compose:** Istio policies, NetworkPolicy, and the Kubernetes Secret credential store against a real API server (fake API server tests only).
-8. **`HTTPS_PROXY` with credentials** is accepted (see E-17 above).
+8. ~~`HTTPS_PROXY` with credentials is accepted~~ fixed, see K-8.
 
 ## Validation run 4 (2026-12-16, WSL2 Ubuntu, branch `feat/session-7-e2e`)
 
@@ -586,3 +586,9 @@ Results table of run 5:
 | E-21 | PASS | 403, audit uuid_conflict, key not counted, agent-a unchanged and still served |  |
 | E-22 | PASS | lost volume: exit 78 (409); after reset-enrollment and a new key the tunnel is back; old credential 401 |  |
 | E-23 | PASS | registry reads: +2 at enrollment, +0 across 5 token calls and an agent renewal; row disabled: agent disabled in the same call, next token call JSON 403; last successful request 14.7s after the revoke (bound 25.0s), then 133 requests all refused (310 total); row moved to retail: agent disabled in the same call, next token call JSON 403; last successful request 15.8s after the revoke (bound 25.0s), then 121 requests all refused (309 total) |  |
+
+## Review fixes after session 7 (2026-12-16, branch `fix/lint-e2e-tag-and-proxy-env`)
+
+- **Lint gap closed.** `make lint` and `scripts/ci.sh` only saw files without build tags, so the 3,277 lines of end-to-end scenarios (tag `e2e`) and the handoff stress test (tag `stress`) were never vetted. Both now run `go vet -tags e2e` (module `test/e2e`) and `go vet -tags stress` (module `agent`), and `staticcheck` with the same tags when it is installed (otherwise reported as SKIPPED, as before). Run here: both vets clean on the current code; `staticcheck` is not installed in the author's sandbox, so it was **not** run with the tags.
+- **K-8: credentials in `HTTPS_PROXY` / `HTTP_PROXY` were accepted.** E-17 covers `--proxy` and `PIKO_PROXY`, and the specification says credentials in a proxy URL are not accepted; the environment variables were used unchecked. Now, when `--proxy` is unset, a value with userinfo (also without a scheme, as `user:pass@host:port`, and an unparsable value containing `@`) stops the start with exit 78 and a message that names the variable and never prints the value. When `--proxy` is set the environment is not used and not checked. Test `TestEnvProxyCredentialsAreRefused` failed before the change (no error) and passes after; `go test -race ./...` in `agent` passes (real-Piko tests skip without `PIKO_BIN`, so run them with `PIKO_BIN` before relying on this). **Compatibility:** an agent that today runs behind a proxy with credentials in `HTTPS_PROXY` stops starting after this change and needs `--proxy-auth-file` (a file with `user:password`) instead.
+- Not run for this change: `make e2e` (no Docker-based run). E-17 does not yet have a scenario for `HTTPS_PROXY` with credentials; the unit test covers it.

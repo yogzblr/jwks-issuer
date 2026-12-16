@@ -285,3 +285,27 @@ func TestCanonicalUUID(t *testing.T) {
 		}
 	}
 }
+
+// K-8: credentials in HTTPS_PROXY / HTTP_PROXY are refused like those in --proxy (exit 78), and the value is never echoed.
+func TestEnvProxyCredentialsAreRefused(t *testing.T) {
+	for _, tc := range []struct{ name, val string }{
+		{"HTTPS_PROXY", "http://alice:s3cret@corp:3128"},
+		{"HTTPS_PROXY", "alice:s3cret@corp:3128"},
+		{"HTTP_PROXY", "http://alice@corp:3128"},
+	} {
+		_, err := parse(t, base, env{tc.name: tc.val})
+		wantExit78(t, err, "credentials in the proxy URL")
+		if !strings.Contains(err.Error(), tc.name) || strings.Contains(err.Error(), "s3cret") || strings.Contains(err.Error(), "alice") {
+			t.Fatalf("%s: message names the variable but must not echo the value: %v", tc.name, err)
+		}
+	}
+	// Without credentials, with and without a scheme, and the environment ignored when --proxy is set.
+	for _, v := range []string{"http://corp:3128", "corp:3128", ""} {
+		if _, err := parse(t, base, env{"HTTPS_PROXY": v}); err != nil {
+			t.Fatalf("%q: %v", v, err)
+		}
+	}
+	if _, err := parse(t, append(append([]string{}, base...), "--proxy", "http://corp:3128"), env{"HTTPS_PROXY": "http://alice:s3cret@other:1"}); err != nil {
+		t.Fatalf("an unused environment value must not fail the start: %v", err)
+	}
+}

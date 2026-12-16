@@ -302,6 +302,13 @@ func (c *Config) fill(v map[string]*string, set map[string]bool, getenv Getenv) 
 		return getenv(b)
 	}
 	hp := httpproxy.Config{HTTPProxy: either("HTTP_PROXY", "http_proxy"), HTTPSProxy: either("HTTPS_PROXY", "https_proxy"), NoProxy: either("NO_PROXY", "no_proxy")}
+	if c.Proxy == nil { // the environment is only used when --proxy is unset
+		for name, val := range map[string]string{"HTTPS_PROXY": hp.HTTPSProxy, "HTTP_PROXY": hp.HTTPProxy} {
+			if envProxyHasCredentials(val) {
+				return exit.Configf("%s: credentials in the proxy URL are not accepted; use --proxy-auth-file / PIKO_PROXY_AUTH_FILE", name)
+			}
+		}
+	}
 	f := hp.ProxyFunc()
 	c.proxyEnv = func(u *url.URL) (*url.URL, error) { return f(u) }
 	if c.MTLS, err = boolean("mtls"); err != nil {
@@ -346,6 +353,22 @@ func (c *Config) fill(v map[string]*string, set map[string]bool, getenv Getenv) 
 		return exit.Configf("%s: must be a positive integer", where("max-connections"))
 	}
 	return nil
+}
+
+// envProxyHasCredentials reports whether an HTTP_PROXY / HTTPS_PROXY value carries user:password. A value
+// without a scheme ("corp:3128") is read like net/http does, as http://. The value is never put in a message.
+func envProxyHasCredentials(v string) bool {
+	if v == "" {
+		return false
+	}
+	if !strings.Contains(v, "://") {
+		v = "http://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil {
+		return strings.Contains(v, "@") // unparsable but looks like userinfo: refuse rather than guess
+	}
+	return u.User != nil
 }
 
 // ProxyFor returns the proxy to use for a request to u: the explicit --proxy for everything,
