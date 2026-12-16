@@ -45,3 +45,4 @@ deploy/compose/.generated/
 /bin/
 issuer/piko-issuer
 agent/piko-tunnel
+test/e2e/.results/
