@@ -69,9 +69,13 @@ type Credentials interface {
 
 // Client posts to /v1/token and /v1/enroll.
 type Client struct {
-	BaseURL    string // no trailing slash, includes /proxy/<cluster>
-	TenantID   string // informational X-Piko-Tenant-Id (never authority)
-	EndpointID string // informational X-Piko-Endpoint-Id
+	BaseURL string // no trailing slash, includes /proxy/<cluster>
+	// EndpointID is the Piko endpoint the agent registers; sent as the informational X-Piko-Endpoint-Id
+	// (the issuer cross-checks it against the agent's assigned endpoints; never authority).
+	// The client never sends X-Piko-Tenant-Id: --tenant-id is the Piko selector, not the customer
+	// tenant, and the issuer answers 403 tenant_header_mismatch when the header differs from the
+	// agent's registry tenant (K-4). It never sends X-Client-* or X-Piko-Cluster either.
+	EndpointID string
 	HTTP       *http.Client
 	Creds      Credentials
 	Log        *slog.Logger
@@ -233,9 +237,6 @@ func (c *Client) do(ctx context.Context, path string, bearer redact.Secret, body
 	req.Header.Set("Cache-Control", "no-store")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
-	}
-	if c.TenantID != "" {
-		req.Header.Set("X-Piko-Tenant-Id", c.TenantID)
 	}
 	if c.EndpointID != "" {
 		req.Header.Set("X-Piko-Endpoint-Id", c.EndpointID)

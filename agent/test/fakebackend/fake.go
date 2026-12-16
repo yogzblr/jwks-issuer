@@ -50,6 +50,9 @@ type Fake struct {
 	// Minter, when set, produces the access token and its expiry for the default handlers (for
 	// example a real JWT that a real Piko server accepts). Default: an opaque fake token.
 	Minter func() (token string, exp time.Time)
+	// RealTenant, when set, makes /v1/token behave like the real issuer: a present X-Piko-Tenant-Id
+	// that differs from it is answered 403 {"error":"tenant_header_mismatch"} (enroll never compares).
+	RealTenant string
 	// TokenHook, when set and returning non-nil, replaces the default token answer.
 	TokenHook func(r *Request) *Response
 	// EnrollHook, when set and returning non-nil, replaces the default enroll answer.
@@ -217,6 +220,9 @@ func (f *Fake) defaultToken(r *Request) *Response {
 	}
 	if f.revoked {
 		return jsonResp(403, `{"error":"forbidden"}`)
+	}
+	if v, ok := r.Header["X-Piko-Tenant-Id"]; ok && f.RealTenant != "" && (len(v) != 1 || v[0] != f.RealTenant) {
+		return jsonResp(403, `{"error":"tenant_header_mismatch"}`)
 	}
 	return jsonResp(200, f.mintBody())
 }

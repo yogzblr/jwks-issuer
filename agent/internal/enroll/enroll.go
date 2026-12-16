@@ -178,6 +178,13 @@ func Bootstrap(ctx context.Context, p Params) (Result, error) {
 			p.OnResult("conflict")
 			return p.onConflict(ctx, te)
 		case tokenclient.KindUnauthorized:
+			// A one-time key that a sibling replica spent first answers 401, not 409: look once more
+			// at the shared store before giving up (observation A of validation run 2).
+			if rec, lerr := p.Store.Load(ctx); lerr == nil && rec.HasCredential() {
+				p.Log.Info("enrollment answered 401 but a sibling replica has enrolled; adopting its UUID and credential", "component", "enroll")
+				p.OnResult("adopted")
+				return Result{Record: rec, Adopted: true}, nil
+			}
 			p.OnResult("refused")
 			return Result{}, exit.Configf("enrollment refused (401): the key is unknown, expired, exhausted or already used; get a new enrollment key")
 		case tokenclient.KindRevoked, tokenclient.KindEdge:

@@ -37,7 +37,7 @@ func newHarness(t *testing.T) *harness {
 	f.AddEnrollKey(key)
 	var logs bytes.Buffer
 	h := &harness{f: f, logs: &logs, log: slog.New(slog.NewJSONHandler(&syncWriter{w: &logs}, nil))}
-	h.client = &tokenclient.Client{BaseURL: f.URL + "/proxy/k8", TenantID: "piko-jwt",
+	h.client = &tokenclient.Client{BaseURL: f.URL + "/proxy/k8",
 		HTTP: tokenclient.NewHTTPClient(nil, nil), Log: h.log}
 	return h
 }
@@ -360,7 +360,12 @@ func TestRefusalsExit78(t *testing.T) {
 			if len(h.f.Requests()) != 1 {
 				t.Fatalf("retried: %d requests", len(h.f.Requests()))
 			}
-			if store.Loads > 1 {
+			// One load at the start; a 401 may read the store once more (a sibling may have enrolled).
+			maxLoads := 1
+			if tc.name == "401" {
+				maxLoads = 2
+			}
+			if store.Loads > maxLoads {
 				t.Fatalf("polled the store: %d loads", store.Loads)
 			}
 			rec, _ := store.Load(ctx)
@@ -425,6 +430,27 @@ func TestConflictReplicatedAdoptsSibling(t *testing.T) {
 	}
 	if store.Loads < 3 {
 		t.Fatalf("did not poll: %d", store.Loads)
+	}
+}
+
+// A one-time key spent by a sibling replica answers 401, not 409. If the sibling's credential is in
+// the shared store by then, adopt it (the second replica must not exit 78).
+func TestUnauthorizedAdoptsSiblingCredential(t *testing.T) {
+	h := newHarness(t)
+	store := credstore.NewMemory(true)
+	h.f.EnrollHook = func(*fakebackend.Request) *fakebackend.Response {
+		store.Set(credstore.Record{AgentUUID: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", Credential: "pkc_sibling"})
+		return &fakebackend.Response{Status: 401, Body: `{"error":"unauthorized"}`}
+	}
+	res, err := Bootstrap(ctx, h.params(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.Adopted || res.Enrolled || res.Record.Credential != "pkc_sibling" {
+		t.Fatalf("%+v", res)
+	}
+	if len(h.f.Requests()) != 1 {
+		t.Fatalf("retried: %d requests", len(h.f.Requests()))
 	}
 }
 

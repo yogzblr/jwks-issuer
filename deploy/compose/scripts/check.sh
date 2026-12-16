@@ -101,6 +101,10 @@ CRED=$(echo "$ENR" | jget credential); JWT=$(echo "$ENR" | jget access_token)
 case "$CRED" in pkc_*) pass "agent-a enrolled through lb: credential and first token returned (agent_id $(echo "$ENR" | jget agent_id | cut -c1-8)...)";; *) fail "enrollment through lb" "$ENR";; esac
 REF=$(curl -s --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -X POST $LB/proxy/k8/v1/token)
 case "$(echo "$REF" | jget access_token)" in eyJ*) pass "/v1/token through lb with the credential returns a JWT";; *) fail "token refresh" "$REF";; esac
+# K-4: X-Piko-Tenant-Id is a cross-check against the agent's REGISTRY tenant (payments), never the Piko selector (piko-jwt).
+expect "token call carrying X-Piko-Tenant-Id: piko-jwt (the Piko selector, not the registry tenant payments) is 403" 403 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -H 'X-Piko-Tenant-Id: piko-jwt' -X POST $LB/proxy/k8/v1/token)"
+expect "token call with the matching registry tenant header is 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -H 'X-Piko-Tenant-Id: payments' -X POST $LB/proxy/k8/v1/token)"
+expect "token call shaped like the real agent's (no tenant header) is 200" 200 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $CRED" -H 'X-Piko-Endpoint-Id: orders-api' -X POST $LB/proxy/k8/v1/token)"
 expect "token request with the same certificate but a wrong credential" 401 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H 'Authorization: Bearer pkc_x' -X POST $LB/proxy/k8/v1/token)"
 expect "second enrollment of the same certificate is 409" 409 "$(curl -s -o /dev/null -w '%{http_code}' --cacert $C/piko-test-ca.pem --cert $C/agent-a.pem --key $C/agent-a.key -H "Authorization: Bearer $(svc svc-enroll -d '{"tenant_id":"payments","cluster":"k8","kind":"tenant","max_uses":2}' $SVC/enrollment-tokens | jget token)" -d "{\"agent_uuid\":\"$(python3 -c 'import uuid; print(uuid.uuid4())')\"}" $LB/proxy/k8/v1/enroll)"
 curl -s http://localhost:19090/.well-known/jwks.json >/dev/null 2>&1; JW=$($DC exec -T piko-k8 wget -qO- http://issuer:8081/.well-known/jwks.json 2>/dev/null)
@@ -123,6 +127,15 @@ docker run -d --rm --name piko-itest-agent2 --network $NET piko-compose/piko:558
 sleep 4; expect "a JWT without the endpoint in piko.endpoints is refused by Piko (no listener: 502 from the proxy)" 502 "$(curl -s -o /dev/null -w '%{http_code}' -H 'x-piko-endpoint: billing-api' http://127.0.0.1:18000/ 2>/dev/null)"
 docker rm -f piko-itest-agent2 >/dev/null 2>&1
 svc svc-admin -X POST $SVC/agents/$(echo "$ENR" | jget agent_id)/reset-enrollment >/dev/null
+
+# K-4: the real agent image (mTLS, --tenant-id piko-jwt, registry tenant payments) enrolls and renews 3 times
+# through the real LB, NGINX, gateway-sim and issuer while a request crosses the tunnel every second (needs: make agent-image).
+if docker image inspect piko-compose/agent:dev >/dev/null 2>&1; then
+  out=$(scripts/agent-renewal.sh 3 2>&1); echo "$out" | tail -3 | cut -c1-200
+  echo "$out" | grep -q '^agent renewal: ok' && pass "real agent enrolled and renewed 3 times with traffic through the tunnel (no non-2xx)" || fail "real agent renewal" "$(echo "$out" | head -3 | cut -c1-200)"
+else
+  fail "real agent renewal" "image piko-compose/agent:dev missing (make agent-image)"
+fi
 
 echo; [ $FAIL -eq 0 ] && echo "check: all passed" || echo "check: $FAIL FAILED"
 exit $FAIL
