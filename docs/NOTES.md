@@ -648,6 +648,125 @@ Walkthrough repeated on a fresh clone at f28ae3d, same conditions: all blocks pa
 
 The run on the final commit and the tag are recorded in the message of the annotated tag `v0.1.0`.
 
+## Validation run 5 (2026-12-17, WSL2 Ubuntu after disk repair, tag v0.1.0)
+
+Result: **pass**. No product code, test or README change. Run from a fresh clone of `main` at `624fda6`, which is three commits after `v0.1.0`; `git diff v0.1.0 HEAD --stat` is not empty but lists only five files under `docs/`.
+
+### Environment
+
+| Item | Value |
+|---|---|
+| Kernel | `6.6.87.2-microsoft-standard-WSL2` |
+| Go | host `go1.26.6`; in the modules `go1.26.12` (downloaded by the toolchain); the Piko binary was built with `go1.26.6` |
+| Docker, Compose | 29.1.3 (containerd 2.2.1), 2.40.3 |
+| Memory, disk | 15 GiB RAM, `/` 1007 GiB with 924 GiB free at the start |
+| Piko | `558223199257e23cdce533cf21477446228caebe` |
+| Clock | 12:05 IST, within about 1 s of an HTTP `Date` header |
+
+### Disk health
+
+| Reading | `tune2fs -l /dev/sdd` | `dmesg` (sudo), ext4 and I/O errors |
+|---|---|---|
+| Before (about 12:05) | state `clean`, no error count | no lines |
+| After (12:36) | state `clean`, no error count | no lines |
+
+The `dmesg` ring had wrapped (its first line was from 09:37, the boot was at 08:25), so those readings do not cover the whole boot. `journalctl -k -b`, read once after the run, does: its only ext4 or I/O matches are the three mount messages (`sda`, `sdb`, `sdd`).
+
+### Commands
+
+"Second clone" is the clone made by the README Quick start in an empty directory. All exit codes were 0.
+
+| Command | Where | Result | Seconds |
+|---|---|---|---|
+| `go install honnef.co/go/tools/cmd/staticcheck@latest` | - | ok (2026.2.2) | 6s |
+| `go install golang.org/x/vuln/cmd/govulncheck@latest` | - | ok (v1.11.0) | 1s |
+| `git clone https://github.com/andydunstall/piko.git ~/piko-src && git -C ~/piko-src checkout 5582231` | - | ok, at 5582231 | 2s |
+| `go build -o ~/piko-5582231 .` | - | ok | 9s |
+| `make build` | first clone | pass | 2s |
+| `make lint` | first clone | pass, no SKIPPED line | 9s |
+| `make licenses` | first clone | licence gate: ok | 1s |
+| `make test` | first clone | pass | 71s |
+| `make verify` | first clone | ci: ok, no SKIPPED line | 80s |
+| `go test -race -count=1 -v ./...` | agent/ | 155 pass (114 top-level), 0 fail, 0 skip; 7 TestRealPiko* ran | 62s |
+| `go test -race -count=30 -v -run '^TestRealPikoCertReloadWhileTunnelUp$' ./internal/tunnel/` | agent/ | 30 pass, 0 fail | 47s |
+| `go test -race -count=5 -v -run '^TestRealPikoRenewalContinuity$' ./internal/tunnel/` | agent/ | 5 pass, 0 fail; P-06 720 requests, 0 failed in each | 183s |
+| `git clone https://github.com/yogzblr/jwks-issuer.git` | second clone | ok, 624fda6 | 1s |
+| `make e2e-up \|\| make e2e-up` | second clone | stack up on the first attempt | 40s |
+| `make e2e` | second clone | 38 shell checks, 23/23 scenarios | 477s |
+| `make e2e-down` | second clone | ok | 12s |
+| `make e2e-down` | second clone | ok | 1s |
+| `make e2e-up` | second clone | ok | 40s |
+| `make e2e` | second clone | 38 shell checks, 23/23 scenarios | 487s |
+| `make e2e-down` | second clone | ok | 13s |
+| `make nginx-test` | second clone | ALL PASS | 1s |
+| `make test-integration` | second clone | pass | 40s |
+| `. deploy/compose/.generated/itest.env && cd issuer && go test -race -count=1 -v ./...` | second clone | 186 pass (155 top-level), 0 fail, 0 skip | 26s |
+| `make agent-smoke` | second clone | agent smoke: ok | 13s |
+| `make e2e-down` | second clone | ok | 11s |
+| `make e2e-up` | second clone | ok | 40s |
+| `deploy/compose/scripts/agent-renewal.sh 10` | second clone | 10 renewals, 110 requests, 0 non-2xx, 0 renewal failures | 115s |
+| `make e2e-down` | second clone | ok; docker ps -a empty | 13s |
+
+### Scenario results (first full run)
+
+| Scenario | Result | Measured | Notes |
+|---|---|---|---|
+| E-01 | PASS | container start to first 200: 0.7s | claims checked: iss, aud, typ, alg, client_id, tenant, piko.endpoints, kid found in JWKS and signature verified |
+| E-02 | PASS | run 75.1s, 10 req/s: requests=750 failed=0 longest gap 109ms, renewals=6, renew failures=0, max upstream sessions seen=2 | failures: none |
+| E-03 | PASS | k8 token at piko-k8 (control): 101; agent token at piko-agent (control): 101; k8 token at piko-agent: 401; k8 token at piko-agent, agent-cluster endpoint: 401; agent token at piko-k8: 401; tenant id but no token at piko-k8: 401 |  |
+| E-04 | PASS | upgrade for b with a token for a: 401; agent with --endpoint-id outside its list: exit 78 | row without endpoints: piko.endpoints = tenant default [orders-api]; enrollment with nothing to assign: 403 no_endpoints, no token with an empty list |
+| E-05 | PASS | revoked: token call and upgrade 403 (not JSON); agent-b unaffected; un-revoked: token 200, upgrade 101; ocsp-stub stopped: 500 (auth_request error, not forwarded); ocsp-stub back: token 200 after 0.0s |  |
+| E-06 | PASS | forged headers: 200 with aud piko-k8; audit source_ip=172.30.77.1, serial = agent-a's; no certificate: 400 at the LB; other CA: 400 at the LB; expired: 400 at the LB | X-Piko-Tenant-Id: piko-jwt gives 403 (audit tenant_header_mismatch); the real agent's header shape gives 200 |
+| E-07 | PASS | first token call after the revoke: issuer JSON 403 after 20ms; last successful request 13.9s after the revoke (bound 25.0s), then 141 requests all refused (310 total) |  |
+| E-08 | PASS | 403, body identical to the other 403s, audit reason binding_mismatch |  |
+| E-09 | PASS | reuse 401, second enrollment of one certificate 409, expired (1m ttl, tried 2 s after expires_at) 401; retry with the same key: 401; with a second key: 409; used_count first=1 second=0; agents rows=1 | lost response: the agent cannot recover by itself (the credential is only in the lost reply); it exits 78, an operator runs reset-enrollment and issues a new key. No second key is burnt; one agent with one credential exists at the issuer |
+| E-10 | PASS | kid changed; JWKS serves 3 keys; upgrade after 11s: old token 101, new token 101; load across the rotation: requests=320 failed=0 longest gap 109ms, renewals=3 | waited 2.0s for the next key to be old enough (published cache_ttl + 120 s); failures: none |
+| E-11 | PASS | token call 503 and enroll 503 at once; readiness failed 26.4s after the stop (30 s grace); existing tunnel served for 14.1s after the stop (bound: more than 6 s, at most 25.0s); recovery: ready after 5.0s, agent tunnel back after 27.4s, issuer not restarted |  |
+| E-12 | PASS | audit insert revoked: token call 503, enroll 503, no credential, key not counted; stopped: token call 503, enroll 503; readiness failed 0.0s after the check started (0.4s after the stop); recovery: ready 1.0s after the start, issuer not restarted, key still usable |  |
+| E-13 | PASS | legacy port 8082: 404 for the 6 token/enroll paths (GET and POST); service/JWKS/ops paths through the LB: not served |  |
+| E-14 | PASS | published: piko-e2e-lb-1 127.0.0.1:18443, piko-e2e-issuer-1 127.0.0.1:18444, piko-e2e-issuer-1 127.0.0.1:19090, piko-e2e-piko-k8-1 127.0.0.1:18000, piko-e2e-piko-agent-1 127.0.0.1:18010 | inside the compose network piko-k8:8000 answers without a token (D-14). A production NetworkPolicy must allow ingress to the Piko ports 8000 (and 8002 admin) only from the internal workloads and monitoring that need them, and 8001 only from the edge |
+| E-15 | PASS | JWKS of both replicas byte-identical (625 bytes); enrolled via replica 2, renewed via replica 1; both tokens accepted by Piko (101) |  |
+| E-16 | PASS | restart: tunnel back after 1.0s, enroll audit rows=0, token rows=1; credential deleted, no key: exit 78 (no credential, no enrollment token); with a new key: exit 78 (409 already_enrolled), key use not counted |  |
+| E-17 | PASS | credentials in the proxy URL (flag): exit 78, URL not printed; credentials in the proxy URL (variable): exit 78, URL not printed; tunnel, enrollment and a renewal through CONNECT; a direct agent on the same network reaches nothing |  |
+| E-18 | PASS | 14 container logs, 30 removed containers, audit and event rows: 6129 lines, 0 findings | known values searched: JWT 40, OpenBao issuer.token 1, OpenBao root.token 1, OpenBao rotate.token 1, OpenBao unseal.key 1, PostgreSQL password (MIGRATE_PASSWORD) 1, PostgreSQL password (POSTGRES_PASSWORD) 1, PostgreSQL password (RUNTIME_PASSWORD) 1, credential 25, enrollment key 36, proxy password 1 |
+| E-19 | PASS | a 200, unregistered 403, c 403 (audit: registry_unknown, key_tenant_mismatch), b 200, d 401; used_count 2 exactly, status used; R-10: enroll-admin registry write 403, cert-registry key creation 403 |  |
+| E-20 | PASS | tenant key: enroll ok=1, refused=[already_enrolled already_enrolled], replicas exited=0, adopted=2, used_count=1, agents rows=1; tenant key: 90 requests spread over the replicas [31 30 30], failed=0; one-time key: enroll ok=1, refused=[key_not_active key_not_active], replicas exited=0, adopted=2, used_count=1, agents rows=1; one-time key: 90 requests spread over the replicas [30 31 30], failed=0 |  |
+| E-21 | PASS | 403, audit uuid_conflict, key not counted, agent-a unchanged and still served |  |
+| E-22 | PASS | lost volume: exit 78 (409); after reset-enrollment and a new key the tunnel is back; old credential 401 |  |
+| E-23 | PASS | registry reads: +2 at enrollment, +0 across 5 token calls and an agent renewal; row disabled: agent disabled in the same call, next token call JSON 403; last successful request 14.8s after the revoke (bound 25.0s), then 132 requests all refused (310 total); row moved to retail: agent disabled in the same call, next token call JSON 403; last successful request 14.7s after the revoke (bound 25.0s), then 133 requests all refused (310 total) |  |
+
+### Compared with validation run 4 (its run 5)
+
+| Value | Run 4 | This run, 1st | This run, 2nd |
+|---|---|---|---|
+| E-02 requests / failed / longest gap / renewals | 753 / 0 / 108 ms / 7 | 750 / 0 / 109 ms / 6 | 755 / 0 / 110 ms / 6 |
+| E-07 first 403 after revoke / last success | 25 ms / 14.6 s | 20 ms / 13.9 s | 14 ms / 14.6 s |
+| E-11 readiness fails / tunnel served / ready again / tunnel back | 27.1 / 13.6 / 5.0 / 29.1 s | 26.4 / 14.1 / 5.0 / 27.4 s | 26.4 / 14.3 / 3.0 / 28.9 s |
+| E-12 readiness fails after check start / after stop | 0.5 / 1.0 s | 0.0 / 0.4 s | 0.0 / 0.4 s |
+
+Of the values the prompt names (E-02, E-07, E-11) none moved by more than 50 %. E-12 did (both sub-second, faster).
+
+### Skipped or not exercised
+
+- No test or check reported a skip.
+- A first image build: project and base images from earlier runs were on the machine, so `e2e-up` took about 40 s and the image build race (open issue 1) had no chance to show. No retry was used.
+- The README `apt install` line, the troubleshooting fixes, and "Running the agent against the compose stack by hand" (not asked for).
+- `docs/VALIDATE-WSL2.md` was not walked through.
+
+### Deviations
+
+- The session started in a directory that was not the clone described (see below), so a new clone was made in `~/jwks-issuer-validation-run5`.
+- `main` is past the tag by documentation commits (above).
+- README followed as written. `~/.docker/config.json` still names `desktop.exe`; `docker run hello-world` and `docker pull hello-world` worked, so the README fix was not applied.
+- Extra commands: the integration tests were run a second time with `-v` to count them; `make e2e-down` ran twice between the two full runs (end of the Quick start, then start of the repeat).
+
+### Failures and findings
+
+No check failed. Two observations, both environment, neither in the repository under test:
+
+- The starting directory `~/jwtissuer` (an older repository at `48d09ae`, no remote, no tags) has its tracked source files deleted from the working tree. `git fsck --full` printed nothing. The cause was not established; it was left untouched.
+- `make nginx-test` prints an `alert` that nginx cannot open `/var/log/nginx/error.log` when not run as root; the test ends `ALL PASS`.
+
 ## Open issues
 
 Consolidated 2026-12-17 from all sections. Owner of each: me.
