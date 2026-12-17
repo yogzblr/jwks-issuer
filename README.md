@@ -78,16 +78,12 @@ export PIKO_BIN=$HOME/piko-5582231
 ```bash
 git clone https://github.com/yogzblr/jwks-issuer.git
 cd jwks-issuer
-mkdir -p deploy/compose/.generated/issuer-secrets
 make e2e-up || make e2e-up
 make e2e
 make e2e-down
 ```
 
-Two lines there work around known problems (details in [docs/NOTES.md](docs/NOTES.md)):
-
-- `mkdir` must come before the first `make e2e-up`. Without it the script creates that folder readable only by you, and the issuer container stays unhealthy.
-- The first image build can fail with `image "docker.io/piko-compose/piko:5582231": already exists`; the second `make e2e-up` gets past it.
+The first image build can fail with `image "docker.io/piko-compose/piko:5582231": already exists`; the second `make e2e-up` gets past it, which is why the line above runs it again after a failure.
 
 What the targets do:
 
@@ -100,7 +96,6 @@ If something goes wrong:
 | Symptom | What to do |
 |---|---|
 | `make e2e-up`: `image "docker.io/piko-compose/piko:5582231": already exists` | Run `make e2e-up` again. Seen with Docker 29 and the containerd image store, where two services build the same tag at once |
-| The issuer stays `unhealthy` and its log says `database password file: permission denied` | `chmod 755 deploy/compose/.generated/issuer-secrets`, then `make e2e-up` |
 | Image pulls fail with `exec format error` or a `desktop.exe` credential helper (WSL2) | `~/.docker/config.json` names a Windows helper; replace the file's content with `{}` |
 | `link: main: reference to nonexistent package ...` from `go test` | A bad entry in the Go build cache: `go clean -cache` |
 | Token or key tests off by a second or two | The WSL2 clock steps back now and then; `wsl --shutdown` from Windows resets it |
