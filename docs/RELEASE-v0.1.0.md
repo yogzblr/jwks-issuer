@@ -2,6 +2,10 @@
 
 `v0.1.0` is phase 1. It is **not production ready**. It has been exercised in docker-compose only. Work through this list before using it for real traffic. Findings and evidence are in `NOTES.md`; decisions in `DECISIONS.md`.
 
+## Test stack
+
+- [ ] Fix K-9 (a fresh clone needs the `mkdir` line in the README) and the image build race (NOTES.md, Open issues 1 and 2).
+
 ## Cluster and edge
 
 - [ ] Run on a real Kubernetes cluster with Istio and a real load balancer that terminates mTLS. Confirm the header names it sends and map them to `X-LB-*` (`../config/README.md`, "Before you go live").

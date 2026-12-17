@@ -2,6 +2,20 @@
 
 Running record written by the build sessions: decisions, deviations from the prompts, measured behavior, exact versions, and test results. Newest section last. Nothing here is a claim unless a command or test backs it.
 
+## Findings index (K-1 to K-9)
+
+| ID | Title | Found by | Status | Commit |
+|---|---|---|---|---|
+| K-1 | Piko configs need `upstream.tenants`; `upstream.auth` refuses the agent's tenant header | validation run 1, real agent | fixed | b8ca626 |
+| K-2 | Go toolchain and `x/net` had known vulnerabilities | `govulncheck` | fixed (Go 1.26.12) | 9b4ce53 |
+| K-3 | Images pinned by tag, not digest | validation run 1 | open | |
+| K-4 | Agent sent the Piko selector as `X-Piko-Tenant-Id`; renewal refused | reading the first renewal | fixed | 1dc50c0 |
+| K-5 | Listener handoff race loses requests at renewal | P-04, P-06 | reduced; residual accepted for phase 1 | 582214b |
+| K-6 | `tunnel_enrollments_total` was never counted | E-20 | fixed | c7e2ddf |
+| K-7 | Replicas sharing a one-time key exited 78 | E-20 | fixed | d52513c |
+| K-8 | Credentials in `HTTPS_PROXY` / `HTTP_PROXY` were accepted | review after session 7 | fixed | 680d0d4 |
+| K-9 | On a fresh clone the issuer cannot read its database password (`up.sh`) | session 8 baseline | **open**, worked around in the README | |
+
 ## Environment (session 0, 2026-12-15)
 
 - Go: modules declare `go 1.25.5` (the pinned Piko requirement). The sandbox has go1.24.7 installed; `GOTOOLCHAIN=auto` downloaded and used `go1.25.5 linux/amd64` for all builds and tests. Container builds use `golang:1.25.5`.
@@ -519,18 +533,9 @@ With three replicas of a `replicated` agent and a one-time key, the two losers a
 
 **Not fully duplicated, keep:** `agent-renewal.sh` requires zero non-2xx, while E-02 allows 1 `502 upstream unreachable` per renewal (K-5) at 10 times the rate; `agent-smoke.sh` covers the static auth mode and the image properties (user 65532, read-only root, no shell), which no scenario checks.
 
-## Open issues
+## Open issues (session 7)
 
-No scenario is skipped or failing. Open, none blocking:
-
-1. **K-5 residual** (accepted for phase 1). E-02 and E-10 saw 0 failed requests in all five full runs.
-2. **Lost enrollment response** needs an operator (design, see above).
-3. **Test stack:** `docker compose start <issuer>` re-runs `certgen`, which writes a new CA; `certgen` could keep an existing one.
-4. **Test stack:** `deploy/compose/openbao/entrypoint.sh` does not pass SIGTERM to OpenBao.
-5. **Host clock steps** on WSL2: short token and key lifetimes in tests can be off by 1 to 2 s.
-6. **E-18 run alone** knows only the stack's own secrets and otherwise relies on patterns.
-7. **Not covered by compose:** Istio policies, NetworkPolicy, and the Kubernetes Secret credential store against a real API server (fake API server tests only).
-8. ~~`HTTPS_PROXY` with credentials is accepted~~ fixed, see K-8.
+Merged into the consolidated list at the end of this file.
 
 ## Validation run 4 (2026-12-16, WSL2 Ubuntu, branch `feat/session-7-e2e`)
 
@@ -592,3 +597,74 @@ Results table of run 5:
 - **Lint gap closed.** `make lint` and `scripts/ci.sh` only saw files without build tags, so the 3,277 lines of end-to-end scenarios (tag `e2e`) and the handoff stress test (tag `stress`) were never vetted. Both now run `go vet -tags e2e` (module `test/e2e`) and `go vet -tags stress` (module `agent`), and `staticcheck` with the same tags when it is installed (otherwise reported as SKIPPED, as before). Run here: both vets clean on the current code; `staticcheck` is not installed in the author's sandbox, so it was **not** run with the tags.
 - **K-8: credentials in `HTTPS_PROXY` / `HTTP_PROXY` were accepted.** E-17 covers `--proxy` and `PIKO_PROXY`, and the specification says credentials in a proxy URL are not accepted; the environment variables were used unchecked. Now, when `--proxy` is unset, a value with userinfo (also without a scheme, as `user:pass@host:port`, and an unparsable value containing `@`) stops the start with exit 78 and a message that names the variable and never prints the value. When `--proxy` is set the environment is not used and not checked. Test `TestEnvProxyCredentialsAreRefused` failed before the change (no error) and passes after; `go test -race ./...` in `agent` passes (real-Piko tests skip without `PIKO_BIN`, so run them with `PIKO_BIN` before relying on this). **Compatibility:** an agent that today runs behind a proxy with credentials in `HTTPS_PROXY` stops starting after this change and needs `--proxy-auth-file` (a file with `user:password`) instead.
 - Not run for this change: `make e2e` (no Docker-based run). E-17 does not yet have a scenario for `HTTPS_PROXY` with credentials; the unit test covers it.
+
+## Release v0.1.0 (session 8, 2026-12-16 and 17)
+
+Code at `45947fd` (main after PR 13); the commits on `docs/session-8-release` change only `README.md` and `docs/`. Toolchain: Go 1.26.12, Docker 29.1.3, Compose 2.40.3, WSL2 Ubuntu 22.04.
+
+### Baseline: `make e2e-down && make verify && make e2e-up && make e2e`
+
+| Attempt | Result |
+|---|---|
+| 1 | `make verify` failed: `link: main: reference to nonexistent package .../issuer/internal/certid` (bad Go build cache entry; passed with a fresh cache) |
+| 2, 3 | `make e2e-up` failed: OpenBao exited 139. `bao version` alone segfaulted in the local image; pulling the same digest again cured it |
+| 4 (at `fb853a2`) | pass: 38 shell checks, 23 of 23 scenarios, but on the damaged disk |
+| | A walkthrough then failed because `/etc/passwd` in the local `golang:1.25.5` image was binary garbage. The next boot logged `Filesystem error recorded from previous mount: IO failure`; the disk was repaired by the person |
+| 5 (after the repair, `.generated/` removed) | `make e2e-up` failed: `image ... already exists` |
+| 6 (same) | `make e2e-up` failed: issuer unhealthy, K-9 |
+| 7 (at `7703c08`, K-9 worked around) | **pass**: `verify` ok, nothing SKIPPED (34 s), `e2e-up` 38 s, `e2e` 501 s, 38 shell checks, 23 of 23 scenarios |
+
+That attempts 1 to 4 were caused by the disk is likely, not proven. `verify` used a fresh Go build and module cache.
+
+### Clean-machine README walkthrough
+
+Fresh local clone of the branch (the one substitution for the GitHub URL), empty `HOME`, system Go 1.26.6, this project's images and the Docker build cache removed. Base images and system packages stayed; this is the same laptop, not a new machine. Every `bash` block of the README ran unchanged, in order, in one shell:
+
+| Block | Seconds |
+|---|---|
+| install `staticcheck`, `govulncheck` | 15 |
+| build Piko `5582231` | 14 |
+| quick start: clone, `e2e-up`, `e2e`, `e2e-down` | 584 |
+| run the agent by hand (5 blocks; request through the tunnel answered `200`) | 60 |
+
+Result: pass, 38 shell checks, 23 of 23 scenarios. The first `e2e-up` hit `already exists` and the written retry got past it. Then, in the same clone: `make build` (12 s), `test` (94 s, with `PIKO_BIN`), `lint` (16 s), `licenses`, `verify` (74 s), `test-integration` (39 s), `e2e-down`, `agent-image`, `agent-smoke` (14 s), `e2e-down`, `nginx-test`: all exit 0, no SKIPPED line. Agent suite with `PIKO_BIN` and `-v`: 155 pass, 0 fail, 0 skip (this also covers the K-8 change against a real Piko).
+
+Not run: the `apt install` line, and the troubleshooting fixes (`go clean -cache`, `chmod`).
+
+README fixes made during the walkthroughs: the `PATH` export is a command; `mkdir -p .../issuer-secrets` before the first `e2e-up` (K-9); `make e2e-up || make e2e-up` (image build race); two troubleshooting rows. The rest of the README is new in this session.
+
+### Hygiene
+
+- `make licenses`: ok. The only exception is `yamux` (MPL-2.0) in `agent/` (D-10).
+- Nothing tracked under `deploy/compose/.generated/` or `test/e2e/.results/`; both are ignored.
+- Secret patterns over tracked files (`pke_`, `pkc_`, `eyJ`, private key headers): every hit is a test fixture. `pke_`: fixed fake strings in agent tests (5). `pkc_`: `TOPSECRET` and `realtest` in agent tests (4). `eyJ`: hand-written JWT headers or payloads such as `{"alg":"ES256"}` and `{"x":1}` in tests and `check.sh` (6). Private key: a dummy `AAAA` block and the scanner's own pattern and test (3).
+- 18 relative links in the Markdown files (all in `README.md`), none dead.
+
+The run on the final commit and the tag are recorded in the message of the annotated tag `v0.1.0`.
+
+## Open issues
+
+Consolidated 2026-12-17 from all sections. Owner of each: me.
+
+| # | Issue | Proposed next step |
+|---|---|---|
+| 1 | **K-9.** `deploy/compose/scripts/up.sh` sets `umask 077` when it first creates `secrets.env` and does not restore it, so `.generated/issuer-secrets` is mode 700. The issuer (uid 65532) logs `database password file: permission denied` and stays unhealthy. `itest-up.sh` and `agent-smoke.sh` have the same pattern (not tested as a first run) | Run the `umask` block in a subshell, then remove the README's `mkdir` line |
+| 2 | Image build race: `piko:5582231 already exists` on a first build | Give the Piko image one builder in compose (`build` on one service only) |
+| 3 | K-5 residual loss at each renewal (accepted for phase 1) | File the drafted upstream issue |
+| 4 | K-3: images pinned by tag only; no cosign, no SBOM | Pin digests in a release pipeline |
+| 5 | D-10: `yamux` MPL-2.0 sign-off | Ask legal |
+| 6 | No real Kubernetes, Istio, NetworkPolicy, load balancer or Kubernetes Secret store test; Kubernetes auth to OpenBao never run | A kind or staging cluster run (`RELEASE-v0.1.0.md`) |
+| 7 | No Helm chart, alerts, dashboard, backup and restore procedure | Plan the deployment work |
+| 8 | `EVENTS_DATABASE_URL` is accepted and ignored | Build it or refuse the setting |
+| 9 | Lost enrollment response needs an operator (design) | Keep; make sure operators know the runbook |
+| 10 | Certificate service must register certificates before enrollment (D-15) and revoke in both places | Agree the contract |
+| 11 | No OCSP service (`ocsp-stub`); Valkey client licence unchecked | Session 9 or an existing responder |
+| 12 | Credential checks are equal-work, not formally constant-time; the failure limiter is per replica | Accept or review |
+| 13 | Design PDFs and deck not compared with the code | Extract the text and finish `design/DIVERGENCES.md` |
+| 14 | Questions in `design/DIVERGENCES.md` (reset deletes the agent row) and "to confirm" in `DECISIONS.md` | Answer them |
+| 15 | E-17 has no `HTTPS_PROXY` with credentials case (unit test only) | Add the scenario |
+| 16 | `down.sh` says `make clean-generated` removes the kept files; there is no such target | Fix the comment or add the target |
+| 17 | Test stack: `docker compose start <issuer>` re-runs `certgen` and writes a new CA | Keep an existing CA |
+| 18 | Test stack: the OpenBao entrypoint does not pass SIGTERM on | Forward the signal |
+| 19 | WSL2 clock steps of about 1 s; E-18 run alone relies on patterns | None; known limits |
+| 20 | This laptop: WSL disk IO failure on 2026-12-16; the Go module cache still held a corrupt zip (`go-jose` v4.1.5) on 2026-12-17 | `go clean -modcache`; watch `dmesg`, check the drive |
