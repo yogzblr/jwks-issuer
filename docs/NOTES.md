@@ -14,7 +14,7 @@ Running record written by the build sessions: decisions, deviations from the pro
 | K-6 | `tunnel_enrollments_total` was never counted | E-20 | fixed | c7e2ddf |
 | K-7 | Replicas sharing a one-time key exited 78 | E-20 | fixed | d52513c |
 | K-8 | Credentials in `HTTPS_PROXY` / `HTTP_PROXY` were accepted | review after session 7 | fixed | 680d0d4 |
-| K-9 | On a fresh clone the issuer cannot read its database password (`up.sh`) | session 8 baseline | **open**, worked around in the README | |
+| K-9 | On a fresh clone the issuer cannot read its database password (`up.sh`) | session 8 baseline | fixed | 3e5db5a |
 
 ## Environment (session 0, 2026-12-15)
 
@@ -633,6 +633,12 @@ Not run: the `apt install` line, and the troubleshooting fixes (`go clean -cache
 
 README fixes made during the walkthroughs: the `PATH` export is a command; `mkdir -p .../issuer-secrets` before the first `e2e-up` (K-9); `make e2e-up || make e2e-up` (image build race); two troubleshooting rows. The rest of the README is new in this session.
 
+### K-9 fixed (same session, on the person's decision)
+
+`up.sh`, `itest-up.sh` and `agent-smoke.sh` set `umask 077` when first writing `secrets.env` and did not restore it. It is now set in a subshell, and `up.sh` also repairs the folder mode (commit 3e5db5a, a script change, which the session otherwise did not allow). Regression test `TestUpScriptLeavesIssuerSecretsReadable` runs the real `up.sh` with docker and the prepare steps stubbed, under umask 022 and 077; it failed before (mode 700) and passes. The README no longer has the `mkdir` line or its troubleshooting row.
+
+Walkthrough repeated on a fresh clone at f28ae3d, same conditions: all blocks pass (quick start 600 s), 38 shell checks, 23 of 23 scenarios, `200` by hand; the image build race occurred once and the retry got past it. As the first command on another fresh clone, `make agent-smoke` and `make test-integration` pass. The other make targets were not repeated separately; the final run below includes `verify`.
+
 ### Hygiene
 
 - `make licenses`: ok. The only exception is `yamux` (MPL-2.0) in `agent/` (D-10).
@@ -648,23 +654,22 @@ Consolidated 2026-12-17 from all sections. Owner of each: me.
 
 | # | Issue | Proposed next step |
 |---|---|---|
-| 1 | **K-9.** `deploy/compose/scripts/up.sh` sets `umask 077` when it first creates `secrets.env` and does not restore it, so `.generated/issuer-secrets` is mode 700. The issuer (uid 65532) logs `database password file: permission denied` and stays unhealthy. `itest-up.sh` and `agent-smoke.sh` have the same pattern (not tested as a first run) | Run the `umask` block in a subshell, then remove the README's `mkdir` line |
-| 2 | Image build race: `piko:5582231 already exists` on a first build | Give the Piko image one builder in compose (`build` on one service only) |
-| 3 | K-5 residual loss at each renewal (accepted for phase 1) | File the drafted upstream issue |
-| 4 | K-3: images pinned by tag only; no cosign, no SBOM | Pin digests in a release pipeline |
-| 5 | D-10: `yamux` MPL-2.0 sign-off | Ask legal |
-| 6 | No real Kubernetes, Istio, NetworkPolicy, load balancer or Kubernetes Secret store test; Kubernetes auth to OpenBao never run | A kind or staging cluster run (`RELEASE-v0.1.0.md`) |
-| 7 | No Helm chart, alerts, dashboard, backup and restore procedure | Plan the deployment work |
-| 8 | `EVENTS_DATABASE_URL` is accepted and ignored | Build it or refuse the setting |
-| 9 | Lost enrollment response needs an operator (design) | Keep; make sure operators know the runbook |
-| 10 | Certificate service must register certificates before enrollment (D-15) and revoke in both places | Agree the contract |
-| 11 | No OCSP service (`ocsp-stub`); Valkey client licence unchecked | Session 9 or an existing responder |
-| 12 | Credential checks are equal-work, not formally constant-time; the failure limiter is per replica | Accept or review |
-| 13 | Design PDFs and deck not compared with the code | Extract the text and finish `design/DIVERGENCES.md` |
-| 14 | Questions in `design/DIVERGENCES.md` (reset deletes the agent row) and "to confirm" in `DECISIONS.md` | Answer them |
-| 15 | E-17 has no `HTTPS_PROXY` with credentials case (unit test only) | Add the scenario |
-| 16 | `down.sh` says `make clean-generated` removes the kept files; there is no such target | Fix the comment or add the target |
-| 17 | Test stack: `docker compose start <issuer>` re-runs `certgen` and writes a new CA | Keep an existing CA |
-| 18 | Test stack: the OpenBao entrypoint does not pass SIGTERM on | Forward the signal |
-| 19 | WSL2 clock steps of about 1 s; E-18 run alone relies on patterns | None; known limits |
-| 20 | This laptop: WSL disk IO failure on 2026-12-16; the Go module cache still held a corrupt zip (`go-jose` v4.1.5) on 2026-12-17 | `go clean -modcache`; watch `dmesg`, check the drive |
+| 1 | Image build race: `piko:5582231 already exists` on a first build | Give the Piko image one builder in compose (`build` on one service only) |
+| 2 | K-5 residual loss at each renewal (accepted for phase 1) | File the drafted upstream issue |
+| 3 | K-3: images pinned by tag only; no cosign, no SBOM | Pin digests in a release pipeline |
+| 4 | D-10: `yamux` MPL-2.0 sign-off | Ask legal |
+| 5 | No real Kubernetes, Istio, NetworkPolicy, load balancer or Kubernetes Secret store test; Kubernetes auth to OpenBao never run | A kind or staging cluster run (`RELEASE-v0.1.0.md`) |
+| 6 | No Helm chart, alerts, dashboard, backup and restore procedure | Plan the deployment work |
+| 7 | `EVENTS_DATABASE_URL` is accepted and ignored | Build it or refuse the setting |
+| 8 | Lost enrollment response needs an operator (design) | Keep; make sure operators know the runbook |
+| 9 | Certificate service must register certificates before enrollment (D-15) and revoke in both places | Agree the contract |
+| 10 | No OCSP service (`ocsp-stub`); Valkey client licence unchecked | Session 9 or an existing responder |
+| 11 | Credential checks are equal-work, not formally constant-time; the failure limiter is per replica | Accept or review |
+| 12 | Design PDFs and deck not compared with the code | Extract the text and finish `design/DIVERGENCES.md` |
+| 13 | Questions in `design/DIVERGENCES.md` (reset deletes the agent row) and "to confirm" in `DECISIONS.md` | Answer them |
+| 14 | E-17 has no `HTTPS_PROXY` with credentials case (unit test only) | Add the scenario |
+| 15 | `down.sh` says `make clean-generated` removes the kept files; there is no such target | Fix the comment or add the target |
+| 16 | Test stack: `docker compose start <issuer>` re-runs `certgen` and writes a new CA | Keep an existing CA |
+| 17 | Test stack: the OpenBao entrypoint does not pass SIGTERM on | Forward the signal |
+| 18 | WSL2 clock steps of about 1 s; E-18 run alone relies on patterns | None; known limits |
+| 19 | This laptop: WSL disk IO failure on 2026-12-16; the Go module cache still held a corrupt zip (`go-jose` v4.1.5) on 2026-12-17 | `go clean -modcache`; watch `dmesg`, check the drive |

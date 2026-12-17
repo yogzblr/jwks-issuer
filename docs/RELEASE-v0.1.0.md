@@ -4,7 +4,7 @@
 
 ## Test stack
 
-- [ ] Fix K-9 (a fresh clone needs the `mkdir` line in the README) and the image build race (NOTES.md, Open issues 1 and 2).
+- [ ] Fix the image build race on a first `make e2e-up` (NOTES.md, Open issues 1); the README retries it.
 
 ## Cluster and edge
 
