@@ -14,11 +14,11 @@ Update this file at the end of every session. Tick items only when their exit cr
 | fix | K-4: agent never sends `X-Piko-Tenant-Id` to the issuer; renewal checks and soak against the real stack; enroll 401 adopts a sibling's credential | done, merged (PRs 7 to 9) | 2026-12-16 | branch `fix/k4-tenant-header` | `make e2e` prints 38 PASS; `deploy/compose/scripts/agent-renewal.sh` (10 renewals, 108 requests, 0 non-2xx); open: P-04 `TestRealPikoCertReloadWhileTunnelUp` flake (1 in 30 on the previous commit too); see NOTES.md `## Validation run 2` |
 | fix | K-5: listener handoff race (P-04/P-06 flakes): close of the old session timed, no GoAway at a retired session's deadline; stress harness (`-tags stress`) | done, merged (PR 10); stress not zero (about 0.8 % of requests at 8 clients flat out, was 3.5 %) | 2026-12-16 | branch `fix/handoff-race` | P-06 50 of 50, P-04 99 of 100 (1 test-server port collision); decision: residual accepted, upstream issue drafted in `docs/upstream/`; see NOTES.md `## Finding K-5` and `## Validation run 3` |
 | 7 | End-to-end scenarios E-01 to E-23 | done (Istio, NetworkPolicy and the Kubernetes Secret store against a real API server are not covered by compose) | 2026-12-16 | branch `feat/session-7-e2e` | `make e2e`: 38 shell checks and 23 scenarios pass in runs 2 to 5 from scratch; run 1 was red on E-09 (test wrong); agent fixes K-6 and K-7; see NOTES.md `## Session 7` and `## Validation run 4` |
-| 8 | Reconciliation and release | not started | | | |
-| 9 | `piko-ocsp` (optional) | not started | | | |
+| 8 | Reconciliation and release | done (design PDFs not compared) | 2026-12-17 | branch `docs/session-8-release`, tag `v0.1.0` (local) | README rewritten and walked through on a clean clone; DIVERGENCES, DECISIONS, RELEASE-v0.1.0; see NOTES.md `## Release v0.1.0` |
+| 9 | `piko-ocsp` (optional) | optional, not started | | | |
 
 Order: 0, then {1-4} and {5-6} in parallel or in sequence, then 7, 8, optionally 9.
 
 ## Blocked items
 
-None yet.
+None. Open issues: NOTES.md `## Open issues`.

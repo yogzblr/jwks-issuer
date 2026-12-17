@@ -6,10 +6,11 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"
 mkdir -p .generated/itest
 if [ ! -s .generated/secrets.env ]; then
-  umask 077
-  { echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
-    echo "MIGRATE_PASSWORD=$(openssl rand -hex 16)"
-    echo "RUNTIME_PASSWORD=$(openssl rand -hex 16)"; } > .generated/secrets.env
+  # In a subshell: a umask left at 077 would make later folders unreadable for the containers (K-9).
+  ( umask 077
+    { echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+      echo "MIGRATE_PASSWORD=$(openssl rand -hex 16)"
+      echo "RUNTIME_PASSWORD=$(openssl rand -hex 16)"; } > .generated/secrets.env )
 fi
 for img in postgres:18.7-alpine openbao/openbao:2.7.3 flyway/flyway:11.20.3-alpine alpine:3.22; do
   docker image inspect "$img" >/dev/null 2>&1 || docker pull -q "$img" >/dev/null 2>&1 \
