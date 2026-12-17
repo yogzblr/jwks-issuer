@@ -5,16 +5,18 @@ HERE=$(cd "$(dirname "$0")/.." && pwd)
 cd "$HERE"
 mkdir -p .generated
 if [ ! -s .generated/secrets.env ]; then
-  umask 077
-  { echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
-    echo "MIGRATE_PASSWORD=$(openssl rand -hex 16)"
-    echo "RUNTIME_PASSWORD=$(openssl rand -hex 16)"; } > .generated/secrets.env
+  # In a subshell: a umask left at 077 would make later folders unreadable for the containers (K-9).
+  ( umask 077
+    { echo "POSTGRES_PASSWORD=$(openssl rand -hex 16)"
+      echo "MIGRATE_PASSWORD=$(openssl rand -hex 16)"
+      echo "RUNTIME_PASSWORD=$(openssl rand -hex 16)"; } > .generated/secrets.env )
 fi
 scripts/prepare-images.sh
 scripts/prepare-piko.sh
 scripts/prepare-issuer.sh
 # The issuer reads the runtime database password from a file (it is re-read for every new connection).
 mkdir -p .generated/issuer-secrets
+chmod 755 .generated/issuer-secrets   # also repairs a folder left at 700 by an earlier run, and a strict user umask
 . ./.generated/secrets.env
 ( umask 022; printf '%s' "$RUNTIME_PASSWORD" > .generated/issuer-secrets/db_password )   # test stack only: the container runs as uid 65532
 scripts/render-edge.sh
