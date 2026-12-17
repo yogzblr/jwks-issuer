@@ -106,4 +106,4 @@ Passing stages A to C means the code builds, the unit and integration tests pass
 
 ## 8. Let Claude Code run this and fix what fails
 
-Open Claude Code in the repo (in WSL) and give it the launcher line from `docs/prompts/05-validate-and-fix.md`. It runs the same stages, classifies each failure, fixes real defects with a test, and writes a report. It does not push.
+Open Claude Code in the repo (in WSL) and give it the launcher line from `docs/prompts/05-validate-and-fix-prompt.md`. It runs the same stages, classifies each failure, fixes real defects with a test, and writes a report. It does not push.
